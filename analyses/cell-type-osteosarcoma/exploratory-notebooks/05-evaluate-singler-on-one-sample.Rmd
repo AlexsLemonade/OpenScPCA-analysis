@@ -1,0 +1,774 @@
+---
+title: "Evaluate the trained SingleR model on ScPCA osteosarcoma samples"
+author: "Karla Paniagua"
+date: "`r Sys.Date()`"
+output:
+  html_notebook:
+    toc: true
+    toc_float: true
+---
+
+## Introduction
+
+In this notebook we evaluate the `SingleR` model trained on the aggregated `OsteoCAR` patient reference before adding it to `run-analysis.sh`.
+We do this in two parts:
+
+1. **`SCPCP000023` samples, which are in `OsteoCAR`.**
+We compare our annotations with the `OsteoCAR` authors' labels for the same cells.
+2. **`SCPCP000017` and `SCPCP000018` samples, which are not in `OsteoCAR`.**
+Some `SCPCP000023` samples were also part of the reference used to train the model, so agreement with the authors' labels for those samples is likely inflated.
+We therefore also check samples the model has never seen, to see whether it generalizes.
+The paper used these projects only as independent validation (Supplementary Figure 11), so there are no `OsteoCAR` labels to compare with, and we skip that comparison.
+
+For all samples we check that:
+
+* Lung-specific cell types (alveolar macrophages and epithelial cells) appear only where expected: in metastases from lung tissue, and not in primary tumors
+* `SingleR` assigns labels with reasonable confidence
+* Canonical marker genes support the labels
+* The labels make sense compared with the existing ScPCA annotations
+
+## Setup
+
+```{r}
+options(readr.show_col_types = FALSE)
+suppressPackageStartupMessages({
+  library(SingleR)
+  library(SingleCellExperiment)
+  library(ggplot2)
+  library(patchwork)
+})
+theme_set(theme_bw())
+bp_param <- BiocParallel::MulticoreParam(4)
+set.seed(2026)
+mem.maxVSize(48000) # needed to read in the large OsteoCAR reference files
+```
+
+```{r}
+repository_base <- rprojroot::find_root(rprojroot::is_git_root)
+
+module_dir <- file.path(repository_base, "analyses", "cell-type-osteosarcoma")
+data_dir <- file.path(repository_base, "data", "current")
+ref_dir <- file.path(module_dir, "references")
+
+# TODO: update to the trained model file written by the training script
+model_file <- file.path(module_dir, "scratch", "patient_singler-model_osteocar.rds")
+
+osteo_projects <- c("SCPCP000017", "SCPCP000018", "SCPCP000023")
+```
+
+### Analysis parameters
+
+These are analysis choices; adjust them if needed and explain why in the conclusions.
+
+```{r}
+# Labels matching this pattern are considered lung-specific
+lung_label_pattern <- "Alv_Macrophages|Epithelial_cells"
+# Maximum percent of lung-specific cells we tolerate in samples where we do not expect them.
+# SingleR always assigns some label, so few misassigned cells are expected.
+max_lung_pct_unexpected <- 1
+```
+
+We use the module's curated marker gene table to make sure the labels correspond with the markers.
+
+```{r}
+marker_genes <- readr::read_tsv(
+  file.path(module_dir, "marker-genes", "osteosarcoma-markers.tsv")
+)
+
+marker_genes |>
+  dplyr::count(cell_type)
+```
+
+### Utility functions
+
+We reuse `plot_results()` and `plot_jaccard_heatmap()` from the exploratory utilities.
+
+```{r child='exploratory-utils.Rmd'}
+```
+
+## Load the trained model
+
+```{r}
+singler_model <- readr::read_rds(model_file)
+
+model_labels <- sort(unique(singler_model$labels$unique))
+model_labels
+```
+
+These are the labels the model considers lung-specific.
+**Check that this list contains exactly the alveolar macrophage and epithelial labels**, and nothing else (for example, a combined `Epithelial_Endothelial` group would wrongly pull in endothelial cells).
+
+```{r}
+lung_labels <- stringr::str_subset(
+  model_labels,
+  stringr::regex(lung_label_pattern, ignore_case = TRUE)
+)
+lung_labels
+```
+
+## Choose test samples
+
+### OsteoCAR cell labels
+
+We read the cell metadata from the `OsteoCAR` patient references to get the authors' per-cell labels.
+We keep only the metadata and remove the expression data right away to save memory.
+
+```{r}
+osteocar_cells <- c("patient_prim_sce.rds", "patient_mets_sce.rds") |>
+  purrr::map(\(ref_file) {
+    ref <- readr::read_rds(file.path(ref_dir, ref_file))
+    cell_metadata <- colData(ref) |>
+      as.data.frame() |>
+      tibble::rownames_to_column("cell_id") |>
+      tibble::as_tibble()
+    rm(ref)
+    gc()
+    cell_metadata
+  }) |>
+  dplyr::bind_rows() |>
+  dplyr::mutate(
+    original_sample_id = stringr::str_remove(cell_id, "_[ACGT]+-1$"),
+    barcode = stringr::str_extract(cell_id, "[ACGT]+(?=-1$)"),
+    # Same label scheme as the harmonized reference:
+    # Ann_Level1 for Tumor and Mesenchymal, Ann_Level2 for everything else
+    ground_truth_label = dplyr::case_when(
+      Ann_Level1 %in% c("Tumor", "Mesenchymal") ~ Ann_Level1,
+      .default = Ann_Level2
+    )
+  ) |>
+  dplyr::select(original_sample_id, barcode, ground_truth_label, Ann_Level1, Ann_Level2)
+
+osteocar_samples <- unique(osteocar_cells$original_sample_id)
+```
+
+### ScPCA candidate samples
+
+We match ScPCA samples to `OsteoCAR` by `submitter_id`, using the `SCPCP000023-osteocar-samples.tsv` mapping file.
+Only `SCPCP000023` samples are in `OsteoCAR`; we found no matches for `SCPCP000017` or `SCPCP000018`.
+
+```{r}
+sample_metadata <- osteo_projects |>
+  purrr::map(\(project_id) {
+    readr::read_tsv(
+      file.path(data_dir, project_id, "single_cell_metadata.tsv"),
+      col_types = readr::cols(.default = "c")
+    )
+  }) |>
+  dplyr::bind_rows()
+
+osteocar_sample_map <- readr::read_tsv(
+  file.path(ref_dir, "SCPCP000023-osteocar-samples.tsv"),
+  col_types = readr::cols(.default = "c")
+) |>
+  dplyr::select(scpca_sample_id, submitter_id)
+
+# submitter_id is left out of the select so the only copy comes from the mapping file
+candidates <- sample_metadata |>
+  dplyr::select(dplyr::any_of(c(
+    "scpca_project_id", "scpca_sample_id", "scpca_library_id",
+    "participant_id", "primary_or_metastasis", "primary_site",
+    "tissue_location", "disease_timing", "sample_type",
+    "is_xenograft", "is_cell_line"
+  ))) |>
+  dplyr::distinct() |>
+  dplyr::left_join(osteocar_sample_map, by = "scpca_sample_id") |>
+  dplyr::mutate(
+    in_osteocar = !is.na(submitter_id) & submitter_id %in% osteocar_samples
+  ) |>
+  dplyr::arrange(scpca_project_id, participant_id)
+
+candidates
+```
+
+Which participants have both a primary and a metastasis sample?
+
+```{r}
+paired_candidates <- candidates |>
+  dplyr::filter(is_xenograft != "TRUE", is_cell_line != "TRUE") |>
+  dplyr::group_by(scpca_project_id, participant_id) |>
+  dplyr::filter(dplyr::n_distinct(primary_or_metastasis) > 1) |>
+  dplyr::ungroup() |>
+  dplyr::arrange(scpca_project_id, participant_id, primary_or_metastasis)
+
+paired_candidates
+```
+
+### Selected samples
+
+For `SCPCP000023`, we use the primary and metastasis samples from the previous exploratory notebook plus one more primary and metastasis sample, from the same participant when possible.
+For `SCPCP000017` and `SCPCP000018`, we choose one primary and one metastasis sample per project.
+
+`expect_lung_cells` records whether we expect alveolar macrophages and epithelial cells in each sample.
+It should be `TRUE` only for metastases from lung tissue.
+Primary tumors and organoids should not contain them, so check `sample_type` and `tissue_location` before setting it.
+
+```{r}
+# TODO: fill in the remaining samples from the tables above
+test_samples <- tibble::tribble(
+  ~scpca_project_id, ~scpca_sample_id, ~sample_group, ~expect_lung_cells,
+  # Part 1: samples in OsteoCAR
+  "SCPCP000023",     "SCPCS000813",    "primary",     FALSE,
+  "SCPCP000023",     "SCPCS000785",    "metastasis",  TRUE,
+  "SCPCP000023",     "SCPCS000XXX",    "primary",     FALSE,
+  "SCPCP000023",     "SCPCS000XXX",    "metastasis",  TRUE,
+  # Part 2: samples not in OsteoCAR
+  "SCPCP000017",     "SCPCS000XXX",    "primary",     FALSE,
+  "SCPCP000017",     "SCPCS000XXX",    "metastasis",  FALSE,
+  "SCPCP000018",     "SCPCS000XXX",    "primary",     FALSE,
+  "SCPCP000018",     "SCPCS000XXX",    "metastasis",  FALSE
+) |>
+  dplyr::left_join(candidates, by = c("scpca_project_id", "scpca_sample_id")) |>
+  dplyr::mutate(
+    rds_file = file.path(
+      data_dir, scpca_project_id, scpca_sample_id,
+      glue::glue("{scpca_library_id}_processed.rds")
+    ),
+    sample_label = glue::glue("{scpca_sample_id} ({sample_group})")
+  )
+
+stopifnot(
+  "Some samples were not found in the metadata" =
+    !any(is.na(test_samples$scpca_library_id)),
+  "Each sample should have exactly one library" =
+    !any(duplicated(test_samples$scpca_sample_id)),
+  "Some processed SCE files are missing" =
+    all(file.exists(test_samples$rds_file)),
+  "All SCPCP000023 samples should be in OsteoCAR" =
+    all(test_samples$in_osteocar[test_samples$scpca_project_id == "SCPCP000023"])
+)
+
+test_samples |>
+  dplyr::select(dplyr::any_of(c(
+    "scpca_project_id", "sample_label", "participant_id", "primary_or_metastasis",
+    "sample_type", "tissue_location", "in_osteocar", "expect_lung_cells"
+  )))
+```
+
+Which samples come from the same participant?
+
+```{r}
+test_samples |>
+  dplyr::group_by(scpca_project_id, participant_id) |>
+  dplyr::summarize(
+    samples = paste(sample_label, collapse = ", "),
+    .groups = "drop"
+  )
+```
+
+## Annotate samples
+
+`annotate_sample()` reads one processed SCE, converts gene IDs to symbols the same way as the training script, runs the trained model, and returns only what we need downstream so that we don't keep all SCEs in memory.
+
+```{r}
+annotate_sample <- function(rds_file, model = singler_model, markers = marker_genes) {
+  sce <- readr::read_rds(rds_file)
+
+  # Marker expression is extracted by Ensembl ID before converting to symbols,
+  # so it does not depend on how symbols are renamed or merged in the conversion
+  present_markers <- intersect(unique(markers$ensembl_gene_id), rownames(sce))
+  marker_expr <- logcounts(sce)[present_markers, , drop = FALSE] |>
+    as.matrix() |>
+    t() |>
+    as.data.frame() |>
+    tibble::rownames_to_column("barcode")
+
+  sce <- rOpenScPCA::sce_to_symbols(sce, reference = "10x2020")
+
+  # Fraction of the model's genes present in this sample.
+  # A low value suggests a problem with the gene ID conversion.
+  gene_overlap <- mean(model$common.genes %in% rownames(sce))
+
+  # NOTE: swap in annotate_with_singler() here if you want to test that exact function
+  res <- SingleR::classifySingleR(sce, model, BPPARAM = bp_param)
+  res$pruned.labels[is.na(res$pruned.labels)] <- "Unknown"
+
+  cells <- tibble::tibble(
+    barcode = colnames(sce),
+    singler_label = res$labels,
+    pruned_label = res$pruned.labels,
+    delta_next = res$delta.next
+  )
+
+  if ("UMAP" %in% reducedDimNames(sce)) {
+    cells$UMAP1 <- reducedDim(sce, "UMAP")[, 1]
+    cells$UMAP2 <- reducedDim(sce, "UMAP")[, 2]
+  }
+
+  # Existing ScPCA annotations, for comparison
+  scpca_cols <- intersect(
+    c("singler_celltype_annotation", "cellassign_celltype_annotation", "consensus_celltype_annotation"),
+    colnames(colData(sce))
+  )
+  cells <- dplyr::bind_cols(
+    cells,
+    tibble::as_tibble(as.data.frame(colData(sce)[, scpca_cols, drop = FALSE]))
+  )
+
+  list(
+    results = res,
+    cells = cells,
+    marker_expr = marker_expr,
+    gene_overlap = gene_overlap
+  )
+}
+```
+
+```{r}
+annotations <- test_samples$rds_file |>
+  purrr::map(annotate_sample) |>
+  purrr::set_names(test_samples$sample_label)
+```
+
+Combine the per-cell results into one table:
+
+```{r}
+all_cells <- annotations |>
+  purrr::imap(\(x, sample_label) dplyr::mutate(x$cells, sample_label = sample_label)) |>
+  dplyr::bind_rows() |>
+  dplyr::left_join(
+    test_samples |>
+      dplyr::select(
+        sample_label, scpca_project_id, scpca_sample_id, sample_group,
+        expect_lung_cells, in_osteocar, submitter_id
+      ),
+    by = "sample_label"
+  )
+```
+
+## Technical checks
+
+Before interpreting labels, make sure nothing went wrong technically: the gene overlap should be high and the percent of `Unknown` cells should not be extreme.
+
+```{r}
+all_cells |>
+  dplyr::group_by(scpca_project_id, sample_label) |>
+  dplyr::summarize(
+    n_cells = dplyr::n(),
+    pct_unknown = round(100 * mean(pruned_label == "Unknown"), 1),
+    median_delta_next = round(median(delta_next), 3),
+    .groups = "drop"
+  ) |>
+  dplyr::mutate(
+    gene_overlap = round(purrr::map_dbl(annotations[sample_label], "gene_overlap"), 3)
+  )
+```
+
+## Evaluation functions
+
+We run the same checks on both groups of samples, so we define them as functions here.
+
+```{r}
+# Count lung-specific cells per sample and compare with what we expect
+summarize_lung <- function(cells) {
+  cells |>
+    dplyr::group_by(scpca_project_id, sample_label, expect_lung_cells) |>
+    dplyr::summarize(
+      n_cells = dplyr::n(),
+      n_lung_raw = sum(singler_label %in% lung_labels),
+      n_lung_pruned = sum(pruned_label %in% lung_labels),
+      pct_lung_pruned = round(100 * n_lung_pruned / n_cells, 2),
+      .groups = "drop"
+    ) |>
+    dplyr::mutate(
+      meets_expectation = dplyr::if_else(
+        expect_lung_cells,
+        n_lung_pruned > 0,
+        pct_lung_pruned <= max_lung_pct_unexpected
+      )
+    )
+}
+
+# Bar plot of the lung-specific labels assigned in each sample
+plot_lung_counts <- function(cells) {
+  lung_cells <- dplyr::filter(cells, pruned_label %in% lung_labels)
+  if (nrow(lung_cells) == 0) {
+    message("No lung-specific labels were assigned in these samples.")
+    return(invisible(NULL))
+  }
+  ggplot(lung_cells) +
+    aes(y = sample_label, fill = pruned_label) +
+    geom_bar(color = "grey20") +
+    labs(x = "number of cells", y = NULL, fill = "lung-specific label")
+}
+
+# delta.next of lung-specific calls; low values suggest borderline calls
+plot_lung_confidence <- function(cells) {
+  lung_cells <- dplyr::filter(cells, singler_label %in% lung_labels)
+  if (nrow(lung_cells) == 0) {
+    return(invisible(NULL))
+  }
+  ggplot(lung_cells) +
+    aes(x = delta_next, y = singler_label, fill = sample_label) +
+    geom_boxplot(outlier.size = 0.5) +
+    labs(x = "delta.next", y = NULL, fill = NULL)
+}
+
+# Proportion of each label per sample
+plot_composition <- function(cells) {
+  ggplot(cells) +
+    aes(y = sample_label, fill = pruned_label) +
+    geom_bar(position = "fill", color = "grey20", linewidth = 0.1) +
+    labs(x = "proportion of cells", y = NULL, fill = "SingleR label")
+}
+
+# Cell type counts and delta.next distributions for each sample
+plot_confidence <- function(sample_labels) {
+  annotations[sample_labels] |>
+    purrr::map("results") |>
+    purrr::imap(plot_results) |>
+    patchwork::wrap_plots(ncol = 2)
+}
+
+# SingleR score heatmap for each sample
+plot_score_heatmaps <- function(sample_labels) {
+  for (sample_label in sample_labels) {
+    SingleR::plotScoreHeatmap(annotations[[sample_label]]$results, main = sample_label)
+  }
+}
+
+# Dot plot of marker gene expression per label
+plot_markers <- function(sample_labels) {
+  marker_df <- annotations[sample_labels] |>
+    purrr::imap(\(x, sample_label) dplyr::mutate(x$marker_expr, sample_label = sample_label)) |>
+    dplyr::bind_rows() |>
+    tidyr::pivot_longer(
+      -c(barcode, sample_label),
+      names_to = "ensembl_gene_id",
+      values_to = "logcounts"
+    ) |>
+    dplyr::filter(!is.na(logcounts)) |>
+    dplyr::left_join(
+      all_cells |> dplyr::select(sample_label, barcode, pruned_label, sample_group),
+      by = c("sample_label", "barcode")
+    ) |>
+    dplyr::group_by(sample_group, pruned_label, ensembl_gene_id) |>
+    dplyr::summarize(
+      mean_expr = mean(logcounts),
+      pct_expr = 100 * mean(logcounts > 0),
+      .groups = "drop"
+    ) |>
+    dplyr::inner_join(
+      marker_genes |> dplyr::distinct(ensembl_gene_id, gene_symbol, cell_type),
+      by = "ensembl_gene_id",
+      relationship = "many-to-many"
+    )
+
+  ggplot(marker_df) +
+    aes(x = gene_symbol, y = pruned_label, size = pct_expr, color = mean_expr) +
+    geom_point() +
+    scale_color_viridis_c() +
+    facet_grid(
+      rows = vars(sample_group),
+      cols = vars(cell_type),
+      scales = "free_x",
+      space = "free_x"
+    ) +
+    labs(x = NULL, y = "SingleR label", size = "% expressing", color = "mean logcounts") +
+    theme(
+      axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5),
+      strip.text.x = element_text(angle = 90, size = 7)
+    )
+}
+
+# Jaccard heatmap against the ScPCA SingleR (BlueprintEncode) annotations
+plot_scpca_comparison <- function(cells) {
+  if (!"singler_celltype_annotation" %in% colnames(cells)) {
+    message("No ScPCA SingleR annotations found.")
+    return(invisible(NULL))
+  }
+  plot_jaccard_heatmap(
+    cells$singler_celltype_annotation,
+    cells$pruned_label,
+    "ScPCA SingleR (BlueprintEncode)",
+    "OsteoCAR model"
+  )
+}
+
+# Side-by-side UMAPs for each sample, one panel per column in color_cols
+plot_umaps <- function(cells, color_cols) {
+  if (!"UMAP1" %in% colnames(cells)) {
+    message("No UMAP coordinates found.")
+    return(invisible(NULL))
+  }
+  for (label in unique(cells$sample_label)) {
+    sample_df <- dplyr::filter(cells, sample_label == label)
+    color_cols |>
+      purrr::map(\(color_col) {
+        ggplot(sample_df) +
+          aes(x = UMAP1, y = UMAP2, color = .data[[color_col]]) +
+          geom_point(size = 0.3, alpha = 0.6) +
+          guides(color = guide_legend(override.aes = list(size = 2))) +
+          labs(title = glue::glue("{label}: {color_col}"), color = NULL) +
+          theme(legend.text = element_text(size = 6))
+      }) |>
+      patchwork::wrap_plots(nrow = 1) |>
+      print()
+  }
+}
+
+scpca_compare_col <- intersect(
+  c("consensus_celltype_annotation", "singler_celltype_annotation"),
+  colnames(all_cells)
+)[1]
+```
+
+Are any marker genes missing from the samples?
+
+```{r}
+marker_genes |>
+  dplyr::filter(
+    !ensembl_gene_id %in% unlist(purrr::map(annotations, \(x) colnames(x$marker_expr)))
+  )
+```
+
+## Part 1: `SCPCP000023` samples in OsteoCAR
+
+```{r}
+cells_23 <- all_cells |>
+  dplyr::filter(scpca_project_id == "SCPCP000023")
+labels_23 <- unique(cells_23$sample_label)
+```
+
+### Lung-specific cell types
+
+```{r}
+summarize_lung(cells_23)
+```
+
+```{r}
+#| fig.width: 8
+#| fig.height: 3
+plot_lung_counts(cells_23)
+```
+
+```{r}
+#| fig.width: 8
+#| fig.height: 3
+plot_lung_confidence(cells_23)
+```
+
+### Cell type composition
+
+```{r}
+#| fig.width: 8
+#| fig.height: 4
+plot_composition(cells_23)
+```
+
+### Annotation confidence
+
+```{r}
+#| fig.width: 10
+#| fig.height: 8
+plot_confidence(labels_23)
+```
+
+```{r}
+plot_score_heatmaps(labels_23)
+```
+
+### Marker gene expression
+
+```{r}
+#| fig.width: 14
+#| fig.height: 9
+plot_markers(labels_23)
+```
+
+### Comparison with OsteoCAR labels
+
+Remember that these cells were part of the training data, so agreement here is an upper bound.
+
+```{r}
+gt_comparison <- cells_23 |>
+  dplyr::inner_join(
+    osteocar_cells,
+    by = c("submitter_id" = "original_sample_id", "barcode")
+  )
+```
+
+How many cells could we match by barcode?
+
+```{r}
+cells_23 |>
+  dplyr::count(sample_label, submitter_id, name = "n_scpca") |>
+  dplyr::left_join(
+    osteocar_cells |> dplyr::count(original_sample_id, name = "n_osteocar"),
+    by = c("submitter_id" = "original_sample_id")
+  ) |>
+  dplyr::left_join(
+    gt_comparison |> dplyr::count(sample_label, name = "n_matched"),
+    by = "sample_label"
+  )
+```
+
+Overall and per-label agreement, for labels that use the same name in both:
+
+```{r}
+gt_comparison |>
+  dplyr::group_by(sample_label) |>
+  dplyr::summarize(pct_agree = round(100 * mean(pruned_label == ground_truth_label), 1))
+
+gt_comparison |>
+  dplyr::group_by(sample_label, ground_truth_label) |>
+  dplyr::summarize(
+    n_cells = dplyr::n(),
+    pct_agree = round(100 * mean(pruned_label == ground_truth_label), 1),
+    .groups = "drop"
+  ) |>
+  dplyr::arrange(sample_label, dplyr::desc(n_cells))
+```
+
+Did the authors themselves label any lung-specific cells in samples where we don't expect them?
+If they did, lung-specific labels in our annotations of those samples may not be a model error.
+
+```{r}
+gt_comparison |>
+  dplyr::filter(!expect_lung_cells) |>
+  dplyr::count(
+    sample_label,
+    lung_in_ground_truth = stringr::str_detect(
+      ground_truth_label,
+      stringr::regex(lung_label_pattern, ignore_case = TRUE)
+    )
+  )
+```
+
+Jaccard heatmaps, with `OsteoCAR` labels on the x-axis:
+
+```{r}
+#| fig.width: 6
+#| fig.height: 14
+gt_comparison |>
+  split(~sample_label) |>
+  purrr::imap(\(df, sample_label) {
+    plot_jaccard_heatmap(df$ground_truth_label, df$pruned_label, "", sample_label)
+  }) |>
+  patchwork::wrap_plots(ncol = 1)
+```
+
+### Comparison with existing ScPCA annotations
+
+The ScPCA `SingleR` annotations use a general reference (BlueprintEncode), so labels will not match by name.
+We look for sensible correspondences instead, such as our tumor cells mapping to osteoblasts or mesenchymal stem cells, and our macrophages mapping to macrophages.
+
+```{r}
+#| fig.width: 8
+#| fig.height: 8
+plot_scpca_comparison(cells_23)
+```
+
+### UMAPs
+
+```{r}
+#| fig.width: 15
+#| fig.height: 4.5
+cells_23 |>
+  dplyr::left_join(
+    osteocar_cells |> dplyr::select(original_sample_id, barcode, ground_truth_label),
+    by = c("submitter_id" = "original_sample_id", "barcode")
+  ) |>
+  plot_umaps(c("pruned_label", "ground_truth_label", scpca_compare_col))
+```
+
+## Part 2: `SCPCP000017` and `SCPCP000018` samples not in OsteoCAR
+
+These samples were not used to build `OsteoCAR` or to train our model, so they show how the model performs on data it has never seen.
+There are no `OsteoCAR` labels for them, so we skip that comparison and rely on the plausibility checks.
+If any of these samples appear in the paper's Supplementary Figure 11, we can also compare our labels with that figure by eye.
+
+```{r}
+cells_independent <- all_cells |>
+  dplyr::filter(scpca_project_id %in% c("SCPCP000017", "SCPCP000018"))
+labels_independent <- unique(cells_independent$sample_label)
+```
+
+### Lung-specific cell types
+
+None of these samples should contain alveolar macrophages or epithelial cells.
+
+```{r}
+summarize_lung(cells_independent)
+```
+
+```{r}
+#| fig.width: 8
+#| fig.height: 3
+plot_lung_counts(cells_independent)
+```
+
+```{r}
+#| fig.width: 8
+#| fig.height: 3
+plot_lung_confidence(cells_independent)
+```
+
+### Cell type composition
+
+```{r}
+#| fig.width: 8
+#| fig.height: 4
+plot_composition(cells_independent)
+```
+
+### Annotation confidence
+
+```{r}
+#| fig.width: 10
+#| fig.height: 8
+plot_confidence(labels_independent)
+```
+
+```{r}
+plot_score_heatmaps(labels_independent)
+```
+
+### Marker gene expression
+
+```{r}
+#| fig.width: 14
+#| fig.height: 9
+plot_markers(labels_independent)
+```
+
+### Comparison with existing ScPCA annotations
+
+```{r}
+#| fig.width: 8
+#| fig.height: 8
+plot_scpca_comparison(cells_independent)
+```
+
+### UMAPs
+
+```{r}
+#| fig.width: 10
+#| fig.height: 4.5
+plot_umaps(cells_independent, c("pruned_label", scpca_compare_col))
+```
+
+## Conclusions
+
+TODO: answer these after looking at the results.
+
+**Part 1 (`SCPCP000023`)**
+
+- Do the primary samples meet the expectation of no (or almost no) lung-specific cells? If not, are the calls low-confidence, and did the authors also label lung-specific cells in those samples?
+- Do the lung metastases contain alveolar macrophages and epithelial cells?
+- How well do our labels agree with `OsteoCAR`, keeping in mind that these cells were used in training?
+
+**Part 2 (`SCPCP000017` and `SCPCP000018`)**
+
+- Are these samples free of lung-specific cells? If not, are the calls low-confidence, and do the cells express lung markers?
+- Do the marker genes and ScPCA annotations support the main labels?
+- Does the model perform similarly on these samples and on the `SCPCP000023` samples? If it does much worse here, that suggests the Part 1 results were inflated by the training overlap.
+
+**Overall**
+
+- Is the model ready to be added to `run-analysis.sh`? If not, what needs to change?
+
+## Session info
+
+```{r}
+sessionInfo()
+```
