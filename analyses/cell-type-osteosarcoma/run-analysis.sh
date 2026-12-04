@@ -157,7 +157,7 @@ for annotation_project_id in $annotation_project_ids; do
             singler_output_tsv="${sample_results_dir}/${library_id}_singler-annotations.tsv"
             singler_output_rds="${sample_results_dir}/${library_id}_singler-results.rds"
             # run SingleR annotation for this processed SCE file
-            Rscript ${script_dir}/04-annotate-sample-singler.R \
+            Rscript "${script_dir}/04-annotate-sample-singler.R" \
                 --sce_file "${sce_file}" \
                 --singler_model_file "${singler_model_file}" \
                 --singler_output_tsv "${singler_output_tsv}" \
