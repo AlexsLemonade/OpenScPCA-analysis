@@ -67,6 +67,9 @@ You must be logged into your AWS account to download these files.
 
 * `<sample_type>_singler-model_osteocar.rds`: a `SingleR` model trained on `<sample_type>_harmonized_aggr_ref.rds`.
   The model expects query `SCE` objects (the ScPCA SCEs to annotate) with gene symbols as row names, so they must be converted with `rOpenScPCA::sce_to_symbols(reference = "10x2020")` before classification.
+
+`run-analysis.sh` creates the following files in `results/<project_id>/<sample_id>/`:
+
 * `<library_id>_singler-annotations.tsv`: a table of `SingleR` annotations with one row per cell, containing the `barcodes`, `labels`, `delta.next`, and `pruned.labels` columns.
 * `<library_id>_singler-results.rds`: the full `SingleR` result `DataFrame`, including the scores for each reference label.
 
