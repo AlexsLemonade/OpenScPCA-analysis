@@ -2,7 +2,8 @@
 #   05-evaluate-singler-osteocar-samples.Rmd
 #   06-evaluate-singler-independent-samples.Rmd
 #
-# The plotting functions expect ggplot2 to be loaded.
+# The plotting functions expect ggplot2 to be loadD, and plot_jaccard_paired()
+# expects plot_jaccard_heatmap() from exploratory-utils.Rmd to be loaded.
 
 # Fixed colors for each label, so the same cell type has the same color in every
 # plot, sample and version. The colors were chosen to be easy to tell apart, including
@@ -374,4 +375,201 @@ plot_umaps <- function(cells, color_cols) {
       patchwork::wrap_plots(nrow = 1) |>
       print()
   }
+}
+
+
+# ---- Functions for comparing with the OsteoCAR authors' labels ----
+
+# Read the authors' per-cell labels from the OsteoCAR patient references.
+# Only the cell metadata is kept; the expression data is removed right away to save memory.
+# ground_truth_label uses the same label scheme as the reference:
+# Ann_Level1 for Tumor and Mesenchymal, Ann_Level2 for everything else.
+load_osteocar_labels <- function(ref_dir, ref_files = c("patient_prim_sce.rds", "patient_mets_sce.rds")) {
+  ref_files |>
+    purrr::map(\(ref_file) {
+      ref <- readr::read_rds(file.path(ref_dir, ref_file))
+      cell_metadata <- SummarizedExperiment::colData(ref) |>
+        as.data.frame() |>
+        tibble::rownames_to_column("cell_id")
+      rm(ref)
+      gc()
+      cell_metadata
+    }) |>
+    dplyr::bind_rows() |>
+    dplyr::mutate(
+      original_sample_id = stringr::str_remove(cell_id, "_[ACGT]+-1$"),
+      barcode = stringr::str_extract(cell_id, "[ACGT]+(?=-1$)"),
+      ground_truth_label = dplyr::case_when(
+        Ann_Level1 %in% c("Tumor", "Mesenchymal") ~ Ann_Level1,
+        .default = Ann_Level2
+      )
+    ) |>
+    dplyr::select(original_sample_id, barcode, ground_truth_label)
+}
+
+
+# Add sample metadata, the OsteoCAR submitter ID and the processed SCE path
+# to a table of selected samples, and check that every sample can be used.
+prepare_test_samples <- function(selected_samples, data_dir, sample_map_file, osteocar_samples) {
+  sample_metadata <- unique(selected_samples$scpca_project_id) |>
+    purrr::map(\(project_id) {
+      readr::read_tsv(
+        file.path(data_dir, project_id, "single_cell_metadata.tsv"),
+        col_types = readr::cols(.default = "c")
+      )
+    }) |>
+    dplyr::bind_rows() |>
+    # submitter_id is left out so the only copy comes from the mapping file
+    dplyr::select(dplyr::any_of(c(
+      "scpca_project_id", "scpca_sample_id", "scpca_library_id",
+      "primary_or_metastasis", "tissue_location"
+    ))) |>
+    dplyr::distinct()
+
+  sample_map <- readr::read_tsv(sample_map_file, col_types = readr::cols(.default = "c")) |>
+    dplyr::select(scpca_sample_id, submitter_id)
+
+  test_samples <- selected_samples |>
+    dplyr::left_join(sample_metadata, by = c("scpca_project_id", "scpca_sample_id")) |>
+    dplyr::left_join(sample_map, by = "scpca_sample_id") |>
+    dplyr::mutate(
+      in_osteocar = !is.na(submitter_id) & submitter_id %in% osteocar_samples,
+      rds_file = file.path(
+        data_dir, scpca_project_id, scpca_sample_id,
+        glue::glue("{scpca_library_id}_processed.rds")
+      ),
+      sample_label = glue::glue("{scpca_sample_id} ({sample_group})")
+    )
+
+  stopifnot(
+    "Some samples were not found in the metadata" = !any(is.na(test_samples$scpca_library_id)),
+    "Each sample should have exactly one library" = !any(duplicated(test_samples$scpca_sample_id)),
+    "Some processed SCE files are missing" = all(file.exists(test_samples$rds_file))
+  )
+  test_samples
+}
+
+
+# Agreement with the authors' labels for each cell type, sample and version:
+#   pct_found: of the authors' cells of a type, the percent we gave the same label
+#   pct_correct: of the cells we gave a label, the percent the authors gave the same label
+#   jaccard: of the cells either we or the authors gave a label, the fraction both gave it
+summarize_agreement_per_type <- function(gt_long) {
+  found <- gt_long |>
+    dplyr::mutate(cell_type = ground_truth_label) |>
+    dplyr::summarize(
+      n_authors = dplyr::n(),
+      # Cells that we and the authors both gave this label
+      n_both = sum(pruned_label == ground_truth_label),
+      pct_found = round(100 * n_both / n_authors, 1),
+      .by = c(sample_label, version, cell_type)
+    )
+
+  correct <- gt_long |>
+    dplyr::mutate(cell_type = pruned_label) |>
+    dplyr::summarize(
+      n_called = dplyr::n(),
+      pct_correct = round(100 * mean(pruned_label == ground_truth_label), 1),
+      .by = c(sample_label, version, cell_type)
+    )
+
+  dplyr::full_join(found, correct, by = c("sample_label", "version", "cell_type")) |>
+    dplyr::mutate(
+      # Labels used by only one side have no overlap and NA counts on the other side
+      n_both = dplyr::coalesce(n_both, 0L),
+      jaccard = round(
+        n_both / (dplyr::coalesce(n_authors, 0L) + dplyr::coalesce(n_called, 0L) - n_both),
+        2
+      )
+    ) |>
+    dplyr::arrange(sample_label, cell_type, version)
+}
+
+
+# Overall agreement per sample and version. overall_pct_agree is dominated by the most
+# common cell type, so mean_pct_found weights each of the authors' cell types equally.
+summarize_agreement_overall <- function(gt_long, agreement_per_type) {
+  gt_long |>
+    dplyr::summarize(
+      n_matched_cells = dplyr::n(),
+      overall_pct_agree = round(100 * mean(pruned_label == ground_truth_label), 1),
+      .by = c(sample_label, version)
+    ) |>
+    dplyr::left_join(
+      agreement_per_type |>
+        dplyr::filter(!is.na(pct_found)) |>
+        dplyr::summarize(mean_pct_found = round(mean(pct_found), 1), .by = c(sample_label, version)),
+      by = c("sample_label", "version")
+    ) |>
+    dplyr::arrange(sample_label, version)
+}
+
+
+# pct_found against pct_correct for each cell type, with lines connecting the two versions.
+# Point size is the number of cells we gave each label, on a log scale.
+plot_found_correct <- function(agreement_per_type) {
+  agreement_per_type |>
+    dplyr::filter(!is.na(pct_found), !is.na(pct_correct)) |>
+    ggplot() +
+    aes(x = pct_found, y = pct_correct, color = cell_type) +
+    geom_line(aes(group = cell_type), color = "grey70") +
+    geom_point(aes(shape = version, size = n_called), stroke = 1) +
+    scale_color_manual(values = label_colors) +
+    scale_shape_manual(values = purrr::set_names(c(1, 16), version_levels)) +
+    scale_size(
+      range = c(1, 8),
+      transform = "log10",
+      breaks = c(10, 100, 1000, 10000),
+      labels = scales::label_comma()
+    ) +
+    facet_wrap(vars(sample_label)) +
+    coord_equal(xlim = c(0, 100), ylim = c(0, 100)) +
+    labs(
+      x = "% of the authors' cells found",
+      y = "% of our calls that match the authors",
+      color = "cell type",
+      shape = NULL,
+      size = "cells we gave\nthis label"
+    )
+}
+
+
+# Jaccard heatmaps against the authors' labels, with and without fine-tuning side by side
+plot_jaccard_paired <- function(gt_cells) {
+  gt_cells |>
+    split(~sample_label) |>
+    purrr::imap(\(df, sample_label) {
+      patchwork::wrap_plots(
+        plot_jaccard_heatmap(
+          df$ground_truth_label, df$pruned_label,
+          "", glue::glue("{sample_label}\nwith fine-tuning")
+        ),
+        plot_jaccard_heatmap(
+          df$ground_truth_label, df$pruned_label_no_tune,
+          "", glue::glue("{sample_label}\nwithout fine-tuning")
+        ),
+        ncol = 2
+      )
+    }) |>
+    patchwork::wrap_plots(ncol = 1)
+}
+
+
+# Second-highest scoring label for cells with the given labels, without fine-tuning,
+# where each cell's label is its highest first-pass score
+count_second_labels <- function(annotations, sample_labels, labels_keep) {
+  sample_labels |>
+    purrr::map(\(sample_label) {
+      res <- annotations[[sample_label]]$results_no_tune
+      scores <- res$scores
+      tibble::tibble(
+        sample_label = sample_label,
+        label = res$labels,
+        second_label = apply(scores, 1, \(x) colnames(scores)[order(x, decreasing = TRUE)[2]])
+      )
+    }) |>
+    dplyr::bind_rows() |>
+    dplyr::filter(label %in% labels_keep) |>
+    dplyr::count(sample_label, label, second_label) |>
+    dplyr::arrange(sample_label, label, dplyr::desc(n))
 }
