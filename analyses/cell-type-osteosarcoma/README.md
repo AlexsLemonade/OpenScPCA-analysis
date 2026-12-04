@@ -29,10 +29,15 @@ The `sample_type` variable sets which `OsteoCAR` references are used, either `pa
 Only the references for that sample type are downloaded and processed.
 To run the analysis for both sample types, run the script once for each.
 
+When `sample_type=patient`, `run-analysis.sh` then annotates every processed `SCE` object in `SCPCP000017`, `SCPCP000018`, and `SCPCP000023` with the trained `SingleR` model.
+When `sample_type=xeno`, the references are downloaded and converted, but the model is not trained and no samples are annotated, because the xenograft reference only has a single `Tumor` label.
+
 The `testing` variable runs the module in testing mode, which is used when running the module in GitHub Actions.
 In testing mode, the primary and metastasis `OsteoCAR` references are subset to 100 cells per `Ann_Level2` cell type right after they are read in, so that all cell types are still present for building the `SingleR` reference while using less memory.
 Loading the full reference files still requires a large amount of memory (the metastasis reference alone uses ~19 GB once read into R).
 Run the module without `testing` to build the references with the full data.
+
+
 
 
 ## Input files
@@ -62,6 +67,11 @@ You must be logged into your AWS account to download these files.
 
 * `<sample_type>_singler-model_osteocar.rds`: a `SingleR` model trained on `<sample_type>_harmonized_aggr_ref.rds`.
   The model expects query `SCE` objects (the ScPCA SCEs to annotate) with gene symbols as row names, so they must be converted with `rOpenScPCA::sce_to_symbols(reference = "10x2020")` before classification.
+* `<library_id>_singler-annotations.tsv`: a table of `SingleR` annotations with one row per cell, containing the `barcodes`, `labels`, `delta.next`, and `pruned.labels` columns.
+* `<library_id>_singler-results.rds`: the full `SingleR` result `DataFrame`, including the scores for each reference label.
+
+Annotations are only created when running with `sample_type=patient`.
+
 
 ## Software requirements
 

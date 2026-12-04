@@ -131,3 +131,39 @@ Rscript "${script_dir}/03-train-singler-model.R" \
   --sce_file "${scpca_sce_file}" \
   --singler_model_file "${singler_model_file}" \
   --threads $threads
+
+# Annotate osteosarcoma samples --------------------------------------------
+# Run SingleR on all samples in the osteosarcoma projects
+annotation_project_ids="SCPCP000017 SCPCP000018 SCPCP000023"
+singler_results_dir="results"
+
+for annotation_project_id in $annotation_project_ids; do
+    project_data_dir="${data_dir}/${annotation_project_id}"
+
+    # get the sample ids for this project
+    sample_ids=$(basename -a ${project_data_dir}/SCPCS*)
+    # iterate over each sample in the project
+    for sample_id in $sample_ids; do
+        echo "Running SingleR on ${annotation_project_id} ${sample_id}..."
+
+        # define sample output folder
+        sample_results_dir="${singler_results_dir}/${annotation_project_id}/${sample_id}"
+        mkdir -p $sample_results_dir
+
+        # iterate over each processed SCE file for this sample
+        for sce_file in "${project_data_dir}/${sample_id}"/*_processed.rds; do
+
+            library_id=$(basename "$sce_file" | sed 's/_processed.rds$//')
+            singler_output_tsv="${sample_results_dir}/${library_id}_singler-annotations.tsv"
+            singler_output_rds="${sample_results_dir}/${library_id}_singler-results.rds"
+            # run SingleR annotation for this processed SCE file
+            Rscript ${script_dir}/04-annotate-sample-singler.R \
+                --sce_file "${sce_file}" \
+                --singler_model_file "${singler_model_file}" \
+                --singler_output_tsv "${singler_output_tsv}" \
+                --singler_output_rds "${singler_output_rds}" \
+                --threads $threads
+
+        done
+    done
+done
