@@ -2,7 +2,7 @@
 #   05-evaluate-singler-osteocar-samples.Rmd
 #   06-evaluate-singler-independent-samples.Rmd
 #
-# The plotting functions expect ggplot2 to be loadD, and plot_jaccard_paired()
+# The plotting functions expect ggplot2 to be loaded, and plot_jaccard_paired()
 # expects plot_jaccard_heatmap() from exploratory-utils.Rmd to be loaded.
 
 # Fixed colors for each label, so the same cell type has the same color in every
