@@ -282,15 +282,62 @@ plot_score_heatmaps_paired <- function(annotations, sample_labels) {
   for (sample_label in sample_labels) {
     res <- annotations[[sample_label]]$results
     res_no_tune <- annotations[[sample_label]]$results_no_tune
-    SingleR::plotScoreHeatmap(
-      res,
-      annotation_col = data.frame(
-        No_fine_tune = res_no_tune$labels,
-        row.names = rownames(res)
-      ),
-      annotation_colors = list(Labels = label_colors, No_fine_tune = label_colors),
-      main = sample_label
+    
+    label_annotation <- data.frame(
+      `Fine tuned` = res$labels,
+      `Not fine tuned` = res_no_tune$labels,
+      row.names = rownames(res),
+      check.names = FALSE
     )
+
+    # colors for every cell type found in either version, so both legends list the same cell types
+    present_labels <- union(res$labels, res_no_tune$labels)
+    sample_colors <- label_colors[names(label_colors) %in% present_labels]
+
+    # build the heatmap without annotation legends, and without drawing it yet
+    heatmap<-SingleR::plotScoreHeatmap(
+      res,
+      show.labels = FALSE,
+      annotation_col = label_annotation,
+      annotation_colors = list(
+        `Fine tuned` = sample_colors, 
+        `Not fine tuned` = sample_colors
+        ),
+      annotation_legend = FALSE,
+      main = sample_label,
+      silent = TRUE
+    )
+
+    # Create one legend for the cell types, shared by both annotation rows
+    shared_legend <- grid::legendGrob(
+      labels = names(sample_colors),
+      # Square figure for the labels
+      pch = 22,
+      # Space between lines
+      vgap = grid::unit(0.3, "lines"),
+      gp = grid::gpar(fill = sample_colors, col = sample_colors)
+    )
+    legend_width <- grid::grobWidth(shared_legend) + grid::unit(5, "mm")
+
+    grid::grid.newpage()
+
+    # heatmap on the left, leaving room for the legend
+    grid::pushViewport(grid::viewport(
+      x = 0,
+      width = grid::unit(1, "npc") - legend_width,
+      just = "left"
+    ))
+    grid::grid.draw(heatmap$gtable)
+    grid::popViewport()
+
+    # legend in the space on the right
+    grid::pushViewport(grid::viewport(
+      x = grid::unit(1, "npc") - legend_width,
+      width = legend_width,
+      just = "left"
+    ))
+    grid::grid.draw(shared_legend)
+    grid::popViewport()
   }
 }
 
