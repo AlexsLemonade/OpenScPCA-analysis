@@ -261,6 +261,7 @@ plot_delta_next <- function(cells_long, sample_labels, binwidth = 0.01) {
         rows = vars(pruned_label),
         cols = vars(version),
         scales = "free_y",
+        # Split cell names by underscores and replace with line breaks for better readability
          labeller = labeller(pruned_label = \(x) stringr::str_replace_all(x, "_", "\n"))
       ) +
       labs(
