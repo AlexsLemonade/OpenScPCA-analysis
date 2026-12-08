@@ -232,13 +232,10 @@ plot_lung_confidence <- function(cells_long, lung_labels) {
 }
 
 
-# Histograms of delta.next for each label in one version, one plot per sample.
-# delta.next is not on the same scale with and without fine-tuning, so each version
-# is plotted separately and labels are compared only within a version.
-# Histograms are used instead of density plots because delta.next is bounded at 0,
-# and density curves would extend below 0.
-# Each label has its own y-axis, since labels have very different numbers of cells;
-# the x-axis is shared so labels can be compared within the version.
+# Histograms of delta.next for each label with versions side to side. 
+# Note that delta.next is not on the same scale with and without fine-tuning.
+# Each label for each version has its own y-axis,
+# while the x-axis is shared so labels can be compared across versions.
 plot_delta_next <- function(cells_long, sample_labels, binwidth = 0.01) {
   for (label in sample_labels) {
     sample_df <- cells_long |>
