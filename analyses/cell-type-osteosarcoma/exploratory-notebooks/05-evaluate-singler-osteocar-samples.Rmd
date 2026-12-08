@@ -236,9 +236,9 @@ Histograms of `delta.next` for each label, with each version plotted separately 
 
 ```{r}
 #| fig.width: 10
-#| fig.height: 8
-plot_delta_next(cells_long, sample_labels, "With fine-tuning")
-plot_delta_next(cells_long, sample_labels, "Without fine-tuning", binwidth = 0.005)
+#| fig.height: 12
+plot_delta_next(cells_long, sample_labels)
+#plot_delta_next(cells_long, sample_labels, "Without fine-tuning", binwidth = 0.005)
 ```
 
 With fine-tuning, `Mesenchymal` has the lowest confidence: its `delta.next` values are concentrated close to 0, meaning that for most of these cells, a second label scored almost as high.

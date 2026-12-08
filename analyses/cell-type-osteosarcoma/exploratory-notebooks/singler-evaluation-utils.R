@@ -239,25 +239,39 @@ plot_lung_confidence <- function(cells_long, lung_labels) {
 # and density curves would extend below 0.
 # Each label has its own y-axis, since labels have very different numbers of cells;
 # the x-axis is shared so labels can be compared within the version.
-plot_delta_next <- function(cells_long, sample_labels, version_name, binwidth = 0.01) {
-  version_df <- dplyr::filter(cells_long, version == version_name)
-
+plot_delta_next <- function(cells_long, sample_labels, binwidth = 0.01) {
   for (label in sample_labels) {
-    sample_df <- version_df |>
-      dplyr::filter(sample_label == label) |>
-      dplyr::add_count(pruned_label, name = "n_cells") |>
-      dplyr::mutate(panel = glue::glue("{pruned_label} (n = {n_cells})"))
+    sample_df <- cells_long |>
+      dplyr::filter(sample_label == label)
+
+    # number of cells per cell type in each version, shown in each panel
+    counts_df <- sample_df |>
+      dplyr::count(pruned_label, version, name = "n_cells")
 
     p <- ggplot(sample_df) +
       aes(x = delta_next, fill = pruned_label) +
       geom_histogram(binwidth = binwidth, boundary = 0) +
+      geom_text(
+        data = counts_df,
+        aes(x = Inf, y = Inf, label = paste0("n = ", n_cells)),
+        hjust = 1.1,
+        vjust = 1.5,
+        size = 3,
+        inherit.aes = FALSE
+      ) +
       scale_fill_manual(values = label_colors, guide = "none") +
-      facet_wrap(vars(panel), ncol = 3, scales = "free_y") +
+      facet_grid(
+        rows = vars(pruned_label),
+        cols = vars(version),
+        scales = "free_y",
+         labeller = labeller(pruned_label = \(x) stringr::str_replace_all(x, "_", "\n"))
+      ) +
       labs(
-        title = glue::glue("{label}, {tolower(version_name)}"),
+        title = label,
         x = "delta.next",
         y = "number of cells"
       )
+    theme(strip.text.y = element_text(angle = 0, hjust = 0))
     print(p)
   }
 }
