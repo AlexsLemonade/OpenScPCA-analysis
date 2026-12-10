@@ -1,0 +1,208 @@
+---
+title: "Evaluate the trained SingleR model on ScPCA osteosarcoma samples not present in OsteoCAR"
+author: "Karla Paniagua"
+date: "`r Sys.Date()`"
+output:
+  html_notebook:
+    toc: true
+    toc_float: true
+    code_folding: show
+---
+
+## Introduction
+
+This notebook evaluates the cell type annotations of the `SingleR` model trained on the aggregated `OsteoCAR` patient reference on samples the model has never seen.
+We use one primary and one metastasis sample from each of `SCPCP000017` and `SCPCP000018`.
+These samples are not in `OsteoCAR` and have no author labels, so we evaluate the labels with marker genes and the expected composition of each sample.
+
+In `05-evaluate-singler-osteocar-samples.Rmd`, we found that `SingleR`'s fine-tuning step labels most tumor cells as `Mesenchymal`, and that turning it off agrees much better with the `OsteoCAR` authors' labels.
+Here we check whether the same happens in independent samples, so we show the results with and without fine-tuning side by side.
+
+## Setup
+
+```{r}
+suppressPackageStartupMessages({
+  library(SingleR)
+  library(SingleCellExperiment)
+  library(ggplot2)
+  library(patchwork)
+})
+theme_set(theme_bw())
+knitr::opts_chunk$set(fig.retina = 1)
+bp_param <- BiocParallel::MulticoreParam(4)
+set.seed(2026)
+
+# Paths
+repository_base <- rprojroot::find_root(rprojroot::is_git_root)
+module_dir <- file.path(repository_base, "analyses", "cell-type-osteosarcoma")
+data_dir <- file.path(repository_base, "data", "current")
+model_file <- file.path(module_dir, "scratch", "patient_singler-model_osteocar.rds")
+
+# Functions shared with notebook 05
+source("singler-evaluation-utils.R")
+```
+
+Alveolar macrophages and epithelial cell types are specific to lung metastases, so we set a maximum percentage of cells expected in primary tumors.
+
+```{r}
+lung_label_pattern <- "Alv_Macrophages|Epithelial_cells"
+# Maximum percentage of unexpected lung cell types in primary tumors
+max_lung_pct_unexpected <- 5
+
+# We use the module's curated marker gene table to check that the labels agree with the markers.
+marker_genes <- readr::read_tsv(
+  file.path(module_dir, "marker-genes", "osteosarcoma-markers.tsv"),
+  col_types = readr::cols(.default = "c")
+)
+
+# Load the trained SingleR model
+singler_model <- readr::read_rds(model_file)
+model_labels <- sort(unique(singler_model$labels$unique))
+lung_labels <- stringr::str_subset(model_labels, lung_label_pattern)
+
+stopifnot(
+  "Some model labels have no color in label_colors" =
+    all(model_labels %in% names(label_colors))
+)
+```
+
+## Samples
+
+We pick 4 samples, one primary and one metastasis for each of the `SCPCP000017` and `SCPCP000018` projects.
+
+```{r}
+# Prepare the test samples for annotation
+test_samples <- tibble::tribble(
+  ~scpca_project_id, ~scpca_sample_id, ~sample_group, ~expect_lung_cells,
+  "SCPCP000017",     "SCPCS000613",    "primary",     FALSE,
+  "SCPCP000017",     "SCPCS000413",    "metastasis",  TRUE,
+  "SCPCP000018",     "SCPCS000527",    "primary",     FALSE,
+  "SCPCP000018",     "SCPCS000526",    "metastasis",  TRUE
+) |>
+  prepare_test_samples(data_dir)
+
+test_samples |>
+  dplyr::select(dplyr::any_of(c("sample_label", "primary_or_metastasis", "tissue_location", "disease_timing")))
+```
+
+## Annotate samples
+
+The `annotate_sample()` function runs the model with and without `fine-tuning`.
+With fine-tuning, `delta.next` comes from the last `fine-tuning` round, which uses fewer genes and labels, so its values are not comparable to those without `fine-tuning`.
+
+```{r}
+annotations <- test_samples$rds_file |>
+  purrr::set_names(test_samples$sample_label) |>
+  purrr::map(annotate_sample, model = singler_model, markers = marker_genes, bp_param = bp_param)
+
+# One row per cell, with both versions of the labels in separate columns
+all_cells <- combine_cells(annotations, test_samples)
+# Two rows per cell, one per version, for plotting the versions side by side
+cells_long <- pair_versions(all_cells)
+# Sample names, used by the functions that make one plot per sample
+sample_labels <- unique(all_cells$sample_label)
+
+summarize_technical(cells_long, annotations)
+```
+
+## Cell type composition
+
+```{r}
+#| fig.width: 12
+#| fig.height: 4
+plot_composition(cells_long)
+count_label_changes(all_cells)
+```
+
+With `fine-tuning`, all samples have fewer `Tumor` cells and a higher proportion of `Mesenchymal` cells when compared to without `fine-tuning`, the same pattern we observed in `05-evaluate-singler-osteocar-samples.Rmd`. About 80% of cells are labeled `Mesenchymal` in primary `SCPCS000613` and metastasis `SCPCS000526`, and about 65% in metastasis `SCPCS000413`.
+Primary `SCPCS000527` is a little more diverse: while `Mesenchymal` is still the most common label (about 40%), it is followed by immune labels such as `TAMs`, `T_cells` and `Monocytes` (about 8-11% each).
+
+Without `fine-tuning`, `Tumor` becomes the most common label in `SCPCS000613`, `SCPCS000526` and `SCPCS000413` (with about 72%, 62% and 87% of cells), while the `Mesenchymal` cells percentage drops sharply. 
+
+In `SCPCS000527`, `Tumor` also increases (from about 5% to 20%), but `Mesenchymal` remains the most common label (about 30%).
+`Alv_Macrophages`, which make up about 4% of `SCPCS000527` (primary) with `fine-tuning`, almost disappear without it, which makes more sense as we do not expect to have `Alveolar Macrophages` in the primary samples.
+
+## Score heatmaps
+
+The heatmaps show the first-pass scores, which are the same in both versions; the first bar shows the labels for the `Not fine tuned` labels, while the second one shows the `Fine tuned labels` so we can compare the differences across annotations.
+
+```{r}
+#| fig.width: 7
+#| fig.height: 4
+plot_score_heatmaps_paired(annotations, sample_labels)
+```
+
+With `fine-tuning`, most of the cells in `SCPCS000613` and `SCPCS000413` labeled `Mesenchymal` in the fine tuned version have a clearly higher score for `Tumor`, while in `SCPCS000526` and `SCPCS000527` the two scores are very similar across these two cell types for most of the cells.
+Without `fine-tuning`, each cell gets its highest-scoring label, so the cells where `Tumor` scores highest are labeled `Tumor`.
+
+In sample `SCPCS000527` we can also clearly observe the scores for different immune cell types. Were we see a high proportion of `TAMs`, `Monocytes` and `T cells`, which remain stable with our without `fine-tuning`. We also observe that for the primary samples, none of the lung-specific cell types has the highest score, which is what we expect.
+
+## Annotation confidence
+
+Histograms of `delta.next` for each label, with each version plotted side by side. Note that because the values are not on the same scale, we cannot directly compare them across versions.
+
+```{r}
+#| fig.width: 10
+#| fig.height: 12
+plot_delta_next(cells_long, sample_labels)
+```
+
+With `fine-tuning` for all samples, `Mesenchymal` has a large group of cells close to 0 `delta.next` values, meaning that for most of these cells, a second label scored almost as high. Without `fine-tuning`, most of these cells are labeled `Tumor`, and the remaining `Mesenchymal` cells seem to have a higher, more uniform, `delta.next` value. This pattern is repeated across most of the cell types.
+
+
+## Marker gene expression
+
+Expression of the module's curated marker genes for each label, with `fine-tuning` (top row) and without it (bottom row), grouped by the cell type they identify.
+Dot size shows the percent of cells with each label that express the gene, and color shows the mean expression.
+
+```{r}
+#| fig.width: 14
+#| fig.height: 12
+plot_markers_paired(annotations, cells_long, marker_genes, sample_labels)
+```
+
+In all samples, cells labeled `Tumor` and `Mesenchymal` express similar markers (`DCN`, `LUM`, `RUNX2` and `IBSP`) with and without `fine-tuning`, so with the marker genes it is hard to clearly separate the two labels, consistent with what is happening with `SingleR` `fine-tuning`.
+`SCPCS000527` shows the clearest separation without `fine-tuning`, with higher expression in `Tumor` markers for tumor cells and higher expression in `Mesenchymal` cells in both versions. 
+In general, marker gene expression is clear for most of the cell types, with the exception of small groups of cells like `B_cells` and `DC` cells.
+
+
+## Lung-specific cell types
+
+```{r}
+#| fig.width: 12
+#| fig.height: 3
+summarize_lung(cells_long, lung_labels, max_lung_pct_unexpected)
+plot_lung_counts(cells_long, lung_labels, max_lung_pct_unexpected)
+plot_lung_confidence(cells_long, lung_labels)
+count_second_labels(annotations, sample_labels, lung_labels)
+```
+
+Lung-specific labels are rare in every sample (below 4%), and decrease even more without `fine-tuning` (below 1%). Sample `SCPCS000413` did not label any cell as lung-specific, regardless of it being a metastasis sample. The most important change is for `SCPCS000527` (primary), where we observe a decrease in the cells labeled as `Alv_Macrophages`, which aligns more to what we expect for a primary sample. 
+We also observe that for `SCPCS000526` without `fine-tuning`, the model can better identify lung-specific cell types, with higher `delta.next` scores, while with `fine-tuning`, primary samples get  `delta.next` scores, which is not expected.
+
+## UMAPs
+
+UMAPs showing our labels with fine-tuning (left) and without fine-tuning (right).
+
+```{r}
+#| fig.width: 12
+#| fig.height: 4.5
+plot_umaps(all_cells, c("pruned_label", "pruned_label_no_tune"))
+```
+The biggest changes between with and without `fine-tuning` are in `SCPCS000613`, `SCPCS000413`, and `SCPCS000526`, where cells named as `Mesenchymal` when `fine-tuning` become `Tumor` without `fine-tuning`. The same scenario that we observed in `05-evaluate-singler-osteocar-samples.Rmd`. In general, the rest of the clusters remain pretty stable, with some changes between `Alv_Marcophages` and `TAMs`. 
+
+## Conclusions
+
+The behavior we observed in `05-evaluate-singler-osteocar-samples.Rmd` replicates in samples that are not in the `OsteoCAR` reference. It may come from how `fine-tuning` interacts with this particular reference (for example, how the Tumor and Mesenchymal labels were aggregated) rather than from `fine-tuning` itself.
+With `fine-tuning`, `Mesenchymal` is the most common label in all four samples. Without `fine-tuning`, `Tumor` becomes the most common label in `SCPCS000613`, `SCPCS000413` and `SCPCS000526`.
+Many of the cells that `fine-tuning` labels `Mesenchymal` have a higher first-pass score for `Tumor` and `delta.next` values closer to 0, showing that the model has trouble deciding between these two labels.
+The marker genes also struggle to separate `Tumor` from `Mesenchymal` cells in both versions, which is consistent with the difficulty `SingleR` has in telling these two labels apart.
+The rest of the cell types, such as `Endothelial_cells` and most immune labels, stay mostly consistent with and without `fine-tuning`.
+Without `fine-tuning`, lung-specific labels decrease, and `Alv_Macrophages` drop to under 1% from primary `SCPCS000527`, which better matches our expectations for a primary sample.
+Overall, these results support running `SingleR` without `fine-tuning`, as we concluded in `05-evaluate-singler-osteocar-samples.Rmd`.
+
+## Session info
+
+```{r}
+sessionInfo()
+```
