@@ -135,7 +135,7 @@ plot_score_heatmaps_paired(annotations, sample_labels)
 With `fine-tuning`, most of the cells in `SCPCS000613` and `SCPCS000413` labeled `Mesenchymal` in the fine tuned version have a clearly higher score for `Tumor`, while in `SCPCS000526` and `SCPCS000527` the two scores are very similar across these two cell types for most of the cells.
 Without `fine-tuning`, each cell gets its highest-scoring label, so the cells where `Tumor` scores highest are labeled `Tumor`.
 
-In sample `SCPCS000527` we can also clearly observe the scores for different immune cell types. Were we see a high proportion of `TAMs`, `Monocytes` and `T cells`, which remain stable with our without `fine-tuning`. We also observe that for the primary samples, none of the lung-specific cell types has the highest score, which is what we expect.
+In sample `SCPCS000527`, we can clearly observe the scores for different immune cell types, including `TAMs`, `Monocytes` and `T_cells`, whose proportions remain relatively stable with and without `fine-tuning`. Lung-specific cell types rarely have the highest first-pass score in primary samples, but they are not absent: without fine-tuning, there are 135 such calls in `SCPCS000527` and 23 in `SCPCS000613`.
 
 ## Annotation confidence
 
