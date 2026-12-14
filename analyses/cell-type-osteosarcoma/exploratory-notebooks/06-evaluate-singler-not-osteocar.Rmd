@@ -178,7 +178,7 @@ count_second_labels(annotations, sample_labels, lung_labels)
 ```
 
 Lung-specific labels are rare in every sample (below 4%), and decrease even more without `fine-tuning` (below 1%). Sample `SCPCS000413` did not label any cell as lung-specific, regardless of it being a metastasis sample. The most important change is for `SCPCS000527` (primary), where we observe a decrease in the cells labeled as `Alv_Macrophages`, which aligns more to what we expect for a primary sample. 
-We also observe that for `SCPCS000526` without `fine-tuning`, the model can better identify lung-specific cell types, with higher `delta.next` scores, while with `fine-tuning`, primary samples get  `delta.next` scores, which is not expected.
+We also observe that, for `SCPCS000526`, the model without `fine-tuning` better identifies `lung-specific` cell types, with higher `delta.next` scores. In contrast, with `fine-tuning`, primary samples receive higher `delta.next` scores, which is not what we would expect. However, `delta.next` values should be interpreted within each version. A higher score across versions does not necessarily indicate improved accuracy for `lung-specific` labels, since `fine-tuning` changes the genes and competing labels used in the calculation. Nevertheless, the differences in scores provide useful insight into how the two versions behave differently.
 
 ## UMAPs
 
