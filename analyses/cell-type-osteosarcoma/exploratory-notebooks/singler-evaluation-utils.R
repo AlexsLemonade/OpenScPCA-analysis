@@ -469,7 +469,8 @@ load_osteocar_labels <- function(ref_dir, ref_files = c("patient_prim_sce.rds", 
 
 # Add sample metadata, the OsteoCAR submitter ID and the processed SCE path
 # to a table of selected samples, and check that every sample can be used.
-prepare_test_samples <- function(selected_samples, data_dir, sample_map_file, osteocar_samples) {
+# For samples not in OsteoCAR, leave sample_map_file and osteocar_samples as NULL.
+prepare_test_samples <- function(selected_samples, data_dir, sample_map_file = NULL, osteocar_samples = NULL) {
   sample_metadata <- unique(selected_samples$scpca_project_id) |>
     purrr::map(\(project_id) {
       readr::read_tsv(
@@ -481,12 +482,17 @@ prepare_test_samples <- function(selected_samples, data_dir, sample_map_file, os
     # submitter_id is left out so the only copy comes from the mapping file
     dplyr::select(dplyr::any_of(c(
       "scpca_project_id", "scpca_sample_id", "scpca_library_id",
-      "primary_or_metastasis", "tissue_location"
+      "primary_or_metastasis", "tissue_location", "disease_timing"
     ))) |>
     dplyr::distinct()
 
-  sample_map <- readr::read_tsv(sample_map_file, col_types = readr::cols(.default = "c")) |>
-    dplyr::select(scpca_sample_id, submitter_id)
+  # Without a mapping file, no sample has an OsteoCAR submitter ID
+  sample_map <- if (is.null(sample_map_file)) {
+    tibble::tibble(scpca_sample_id = character(), submitter_id = character())
+  } else {
+    readr::read_tsv(sample_map_file, col_types = readr::cols(.default = "c")) |>
+      dplyr::select(scpca_sample_id, submitter_id)
+  }
 
   test_samples <- selected_samples |>
     dplyr::left_join(sample_metadata, by = c("scpca_project_id", "scpca_sample_id")) |>
@@ -507,6 +513,7 @@ prepare_test_samples <- function(selected_samples, data_dir, sample_map_file, os
   )
   test_samples
 }
+
 
 
 # Agreement with the authors' labels for each cell type, sample and version:
