@@ -16,7 +16,7 @@ That model was trained on a reference aggregated with `SingleR::aggregateReferen
 
 Here we aggregate the reference by sample and label, so each profile comes from a single sample, with the objective to check whether this reduces the `Tumor` to `Mesenchymal` reassignment when `fine.tuning` and gives labels closer to the `OsteoCAR` labels.
 Since this is just exploratory, the reference is built and the model is trained in this notebook, following `02-create-reference.R` and `03-train-singler-model.R`, only changing the aggregation step.
-We annotate the same four `SCPCP000023` samples as in `05`, with and without fine-tuning, using both the label-aggregated model (`by_label`) and the new sample-and-label model (`by_sample`).
+We annotate the same four `SCPCP000023` samples as in `05`, with and without fine-tuning, using the new sample-and-label model. The label-aggregated baseline was evaluated in `05`.
 
 ## Setup
 
