@@ -205,7 +205,7 @@ if (!file.exists(sample_model_file)) {
 }
 
 stopifnot(
-  "Some model labels have no color in label_colors" =
+  "Some labels have no color in label_colors" =
     all(sample_model$labels$unique %in% names(label_colors))
 )
 ```
@@ -317,7 +317,7 @@ First-pass scores; the bars on top show the labels with and without fine-tuning.
 #| fig.height: 4
 plot_score_heatmaps_paired(annotations, sample_labels)
 ```
-We observe a very similar patterns as before (`05-evaluate-singler-osteocar-samples.Rmd`): The `delta.next` score for the first-pass is much higher for most of the cells that are labeled `Mesenchymal` with `fine-tuning`. Again, demonstrating that the `fine-tuning` step relabels a high proportion of the `Tumor` cells as `Mesenchymal`. 
+We observe a very similar patterns as before (`05-evaluate-singler-osteocar-samples.Rmd`): The score for the first-pass is much higher for most of the cells that are labeled `Mesenchymal` with `fine-tuning`. Again, demonstrating that the `fine-tuning` step relabels a high proportion of the `Tumor` cells as `Mesenchymal`. 
 
 ## UMAPs
 
