@@ -113,7 +113,8 @@ We have a total of 1,405 aggregated profiles for `Tumor` and 548 for `Mesenchyma
 We use the same settings as `03-train-singler-model.R`, using the first test sample to define the query genes (all ScPCA SCEs have the same genes).
 
 ```{r}
-if (!file.exists(subtype_model_file)) {
+if (!file.exists(subtype_model_file) ||
+    file.info(subtype_model_file)$mtime < file.info(subtype_ref_file)$mtime) {
   # convert ScPCA Ensembl IDs to the symbols used in OsteoCAR, as in the training script
   test_genes <- readr::read_rds(test_samples$rds_file[1]) |>
     rOpenScPCA::sce_to_symbols(reference = "10x2020") |>

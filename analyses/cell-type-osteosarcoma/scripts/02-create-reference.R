@@ -201,7 +201,7 @@ harmonized_ref$aggr_group <- harmonized_ref$label
 harmonized_ref$label <- stringr::word(
   harmonized_ref$aggr_group,
   start = 1,
-  sep = "|"
+  sep = stringr::fixed("|")
 )
 
 message(
