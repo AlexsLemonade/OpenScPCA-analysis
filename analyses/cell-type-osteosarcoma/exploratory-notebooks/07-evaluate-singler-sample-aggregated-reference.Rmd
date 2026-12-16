@@ -100,11 +100,8 @@ Building the reference takes a lot of memory and time, so it is saved to `scratc
 ```{r}
 level1_labels <- c("Tumor", "Mesenchymal")
 sample_col <- "sample_name"
-# Separator between sample and label in the aggregation groups; not used in any label
-group_sep <- "|"
-
 # Read in an SCE reference, keep only what is needed, and add `aggr_group` (sample and label)
-prepare_sample_ref <- function(sce_file, level1_labels, sample_col, group_sep) {
+prepare_sample_ref <- function(sce_file, level1_labels, sample_col, group_sep = "|") {
   sce <- readr::read_rds(sce_file)
 
   stopifnot(
