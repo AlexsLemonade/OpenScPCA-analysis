@@ -198,11 +198,11 @@ harmonized_ref <- cbind(aggr_refs$prim, aggr_refs$mets)
 # `aggr_group` and set `label` to the part before group_sep (the Ann_Level1 label
 # for subtypes, or the unchanged label otherwise)
 harmonized_ref$aggr_group <- harmonized_ref$label
-harmonized_ref$label <- stringr::str_split_fixed(
+harmonized_ref$label <- stringr::word(
   harmonized_ref$aggr_group,
-  stringr::fixed(group_sep),
-  n = 2
-)[, 1]
+  start = 1,
+  sep = "|"
+)
 
 message(
   "Number of aggregated profiles per label: ",
