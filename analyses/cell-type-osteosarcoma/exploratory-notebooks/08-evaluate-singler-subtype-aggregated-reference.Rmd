@@ -1,0 +1,291 @@
+---
+title: "Evaluate SingleR with the OsteoCAR reference aggregated by Tumor and Mesenchymal subtypes"
+author: "Karla Paniagua"
+date: "`r Sys.Date()`"
+output:
+  html_notebook:
+    toc: true
+    toc_float: true
+    code_folding: show
+---
+
+## Introduction
+
+In `05-evaluate-singler-osteocar-samples.Rmd`, `SingleR` with its default `fine-tuning` reassigned most `Tumor` cells to `Mesenchymal`, and in `07-evaluate-singler-sample-aggregated-reference.Rmd` this also happened when the reference was aggregated by sample and label.
+In both references, `Tumor` and `Mesenchymal` come from `Ann_Level1`, so their `Ann_Level2` subtypes are merged before `SingleR::aggregateReference()`, and each aggregated profile averages cells from different subtypes.
+
+Here we aggregate `Tumor` and `Mesenchymal` cells by their `Ann_Level2` subtype and change the labels back to `Ann_Level1` afterwards, to check whether keeping the subtype diversity reduces the `Tumor` to `Mesenchymal` reassignment during `fine-tuning` and gives labels closer to the `OsteoCAR` labels.
+The reference is created with the `--aggregate_subtypes` option of `02-create-reference.R`, and the model is trained in this notebook with the same settings as `03-train-singler-model.R`.
+We annotate the same four `SCPCP000023` samples as in `05` and `07`, with and without fine-tuning.
+
+## Setup
+
+```{r}
+suppressPackageStartupMessages({
+  library(SingleR)
+  library(SingleCellExperiment)
+  library(ggplot2)
+  library(patchwork)
+})
+theme_set(theme_bw())
+knitr::opts_chunk$set(fig.retina = 1)
+bp_param <- BiocParallel::MulticoreParam(4)
+set.seed(2026)
+
+# Paths
+repository_base <- rprojroot::find_root(rprojroot::is_git_root)
+module_dir <- file.path(repository_base, "analyses", "cell-type-osteosarcoma")
+data_dir <- file.path(repository_base, "data", "current")
+ref_dir <- file.path(module_dir, "references")
+scratch_dir <- file.path(module_dir, "scratch")
+
+# Reference aggregated by subtype, created with:
+# Rscript scripts/02-create-reference.R --aggregate_subtypes \
+#   --output_ref_file scratch/patient_subtype-aggregated-ref_osteocar.rds ...
+subtype_ref_file <- file.path(scratch_dir, "patient_subtype-aggregated-ref_osteocar.rds")
+# Model trained on that reference, built in this notebook
+subtype_model_file <- file.path(scratch_dir, "patient_subtype-aggregated-singler-model_osteocar.rds")
+
+# Agreement tables from 05 and 07 are read from here, and the new ones are saved here
+results_dir <- file.path(module_dir, "results", "singler-evaluation")
+fs::dir_create(results_dir)
+
+# plot_jaccard_heatmap() comes from the exploratory utilities;
+# functions shared with other notebooks are in singler-evaluation-utils.R
+source(knitr::purl("exploratory-utils.Rmd", output = tempfile(), quiet = TRUE))
+source("singler-evaluation-utils.R")
+```
+
+```{r}
+# We use the module's curated marker gene table, needed by annotate_sample()
+marker_genes <- readr::read_tsv(
+  file.path(module_dir, "marker-genes", "osteosarcoma-markers.tsv"),
+  col_types = readr::cols(.default = "c")
+)
+```
+
+### Samples and authors' labels
+
+We use the same four `SCPCP000023` samples as in `05` and `07` notebooks, matched to `OsteoCAR` by `submitter_id`.
+
+```{r}
+osteocar_cells <- load_osteocar_labels(ref_dir)
+
+test_samples <- tibble::tribble(
+  ~scpca_project_id, ~scpca_sample_id, ~sample_group, ~expect_lung_cells,
+  "SCPCP000023",     "SCPCS000813",    "primary",     FALSE,
+  "SCPCP000023",     "SCPCS000785",    "metastasis",  TRUE,
+  "SCPCP000023",     "SCPCS000784",    "primary",     FALSE,
+  "SCPCP000023",     "SCPCS000786",    "metastasis",  TRUE
+) |>
+  prepare_test_samples(
+    data_dir,
+    sample_map_file = file.path(ref_dir, "SCPCP000023-osteocar-samples.tsv"),
+    osteocar_samples = unique(osteocar_cells$original_sample_id)
+  )
+
+stopifnot("All samples should be in OsteoCAR" = all(test_samples$in_osteocar))
+```
+
+## Reference aggregated by subtype
+
+`02-create-reference.R --aggregate_subtypes` keeps the aggregation group of each profile in `aggr_group` (for example `Tumor|Proliferative`) and the `Ann_Level1` label in `label`, which is the label used to train the model.
+
+```{r}
+stopifnot(
+  "Create the reference first with 02-create-reference.R --aggregate_subtypes" =
+    file.exists(subtype_ref_file)
+)
+subtype_ref <- readr::read_rds(subtype_ref_file)
+```
+
+Number of aggregated profiles for each `Tumor` and `Mesenchymal` subtype:
+
+```{r}
+tibble::tibble(label = subtype_ref$label, aggr_group = subtype_ref$aggr_group) |>
+  dplyr::filter(label %in% c("Tumor", "Mesenchymal")) |>
+  dplyr::count(label, aggr_group, name = "n_profiles")
+```
+We have a total of 1,405 aggregated profiles for `Tumor` and 548 for `Mesenchymal`, each pooled from its corresponding six subtypes. Note that even though we aggregated by `Ann_Level2`, we use the `Ann_Level1` labels for these two cell types.
+
+## Train the model
+
+We use the same settings as `03-train-singler-model.R`, using the first test sample to define the query genes (all ScPCA SCEs have the same genes).
+
+```{r}
+if (!file.exists(subtype_model_file) ||
+    file.info(subtype_model_file)$mtime < file.info(subtype_ref_file)$mtime) {
+  # convert ScPCA Ensembl IDs to the symbols used in OsteoCAR, as in the training script
+  test_genes <- readr::read_rds(test_samples$rds_file[1]) |>
+    rOpenScPCA::sce_to_symbols(reference = "10x2020") |>
+    rownames()
+  restrict_genes <- intersect(test_genes, rownames(subtype_ref))
+  stopifnot("Too few genes shared with the reference" = length(restrict_genes) > 1000)
+
+  subtype_model <- SingleR::trainSingleR(
+    ref = subtype_ref,
+    labels = subtype_ref$label,
+    de.method = "wilcox",
+    test.genes = test_genes,
+    restrict = restrict_genes,
+    # the reference is already aggregated
+    aggr.ref = FALSE,
+    BPPARAM = bp_param
+  )
+  readr::write_rds(subtype_model, subtype_model_file)
+} else {
+  subtype_model <- readr::read_rds(subtype_model_file)
+}
+
+stopifnot(
+  "Some labels have no color in label_colors" =
+    all(subtype_model$labels$unique %in% names(label_colors))
+)
+```
+
+## Annotate samples
+
+The function `annotate_sample()` runs the model with and without fine-tuning to get both annotations (see `singler-evaluation-utils.R` for details).
+
+```{r}
+annotations <- test_samples$rds_file |>
+  purrr::set_names(test_samples$sample_label) |>
+  purrr::map(annotate_sample, model = subtype_model, markers = marker_genes, bp_param = bp_param)
+
+# One row per cell, with both versions of the labels in separate columns
+all_cells <- combine_cells(annotations, test_samples)
+# Two rows per cell, one per version, for plotting the versions side by side
+cells_long <- pair_versions(all_cells)
+# Sample names, used by the functions that make one plot per sample
+sample_labels <- unique(all_cells$sample_label)
+
+# Cells matched to the authors' labels by barcode
+gt_cells <- all_cells |>
+  dplyr::inner_join(osteocar_cells, by = c("submitter_id" = "original_sample_id", "barcode"))
+gt_long <- pair_versions(gt_cells)
+```
+
+```{r}
+summarize_technical(cells_long, annotations)
+```
+
+## Tumor to Mesenchymal reassignment
+
+Of the cells the authors labeled `Tumor`, what percent are labeled `Tumor` or `Mesenchymal`, with and without fine-tuning?
+
+```{r}
+gt_cells |>
+  dplyr::filter(ground_truth_label == "Tumor") |>
+  dplyr::summarize(
+    n_tumor_cells = dplyr::n(),
+    pct_tumor_tuned = round(100 * mean(pruned_label %in% "Tumor"), 1),
+    pct_mesenchymal_tuned = round(100 * mean(pruned_label %in% "Mesenchymal"), 1),
+    pct_tumor_no_tune = round(100 * mean(pruned_label_no_tune %in% "Tumor"), 1),
+    pct_mesenchymal_no_tune = round(100 * mean(pruned_label_no_tune %in% "Mesenchymal"), 1),
+    .by = sample_label
+  )
+```
+We observe how `fine-tuning` labels more `Mesenchymal` cells than tumor cells in most of the cases. When `fine-tuning` is disabled, we observe that more than 85% of the cells are now labeled `Tumor`. Confirming that the issue still replicates.
+
+
+## Cell type composition
+
+Labels with and without fine-tuning.
+
+```{r}
+#| fig.width: 12
+#| fig.height: 4
+plot_composition(cells_long)
+count_label_changes(all_cells)
+```
+
+We observe a very similar behavior as in previous notebooks: a higher proportion of `Mesenchymal` cells in all samples when `fine-tuning` is enabled, and a decrease when it is disabled. `Tumor` cells also increase as we disable `fine-tuning` which aligns more with what we expect. Without `fine-tuning`, we also observe a decrease of `Alv_Macrophages` for `primary` samples.
+
+## Comparison with the authors' labels
+
+We use the same measures as in `05` (`pct_found`, `pct_correct`, `jaccard`, overall agreement and `mean_pct_found`).
+
+```{r}
+agreement_per_type <- summarize_agreement_per_type(gt_long)
+agreement_overall <- summarize_agreement_overall(gt_long, agreement_per_type)
+
+# Save results for comparison with the other evaluations
+readr::write_tsv(
+  agreement_overall,
+  file.path(results_dir, "osteocar-samples_subtype-aggregated_agreement-overall.tsv")
+)
+readr::write_tsv(
+  agreement_per_type,
+  file.path(results_dir, "osteocar-samples_subtype-aggregated_agreement-per-cell-type.tsv")
+)
+
+agreement_overall
+agreement_per_type
+```
+We observe a significant increase of the over all percentage agreement (`overall_pct_agree`) without `fine-tuning`. The `mean_pct_found` also increases for 3/4 samples.
+
+The plot below shows `pct_found` vs. `pct_correct`, with open circles for the labels with fine-tuning and filled circles for the labels without.
+
+```{r}
+#| fig.width: 11
+#| fig.height: 9
+plot_found_correct(agreement_per_type)
+```
+We observe that in general, without `fine-tuning` the percentages of our calls that matches the authors increases. However, some of them catch less cells than the author's found. 
+
+Jaccard heatmaps, with the authors' labels on the x-axis and our labels on the y-axis:
+
+```{r}
+#| fig.width: 12
+#| fig.height: 20
+plot_jaccard_paired(gt_cells)
+```
+
+We observe that for all cases, the agreement between the author's labels and our labels increases without `fine-tuning`.
+
+## Score heatmaps
+
+First-pass scores; the bars on top show the labels with and without fine-tuning.
+
+```{r}
+#| fig.width: 7
+#| fig.height: 4
+plot_score_heatmaps_paired(annotations, sample_labels)
+```
+
+We observe a very similar pattern as before: The score for the first-pass is much higher for most of the cells that are labeled `Mesenchymal` with `fine-tuning`. Again, demonstrating that the `fine-tuning` step relabels a high proportion of the `Tumor` cells as `Mesenchymal`. 
+
+## UMAPs
+
+From left to right: our labels with fine-tuning, without fine-tuning, and the authors' labels.
+
+```{r}
+#| fig.width: 15
+#| fig.height: 4.5
+all_cells |>
+  dplyr::left_join(osteocar_cells, by = c("submitter_id" = "original_sample_id", "barcode")) |>
+  plot_umaps(c("pruned_label", "pruned_label_no_tune", "ground_truth_label"))
+```
+
+In all of the samples we observe that the labels without `fine-tuning` are more similar to the author's labels when compared with `fine-tuning`. For example, in `SCPCS000785`, we observe a couple clusters that mix `Mesenchymal` and `Tumor` cells on the right when `fine-tuning` is enabled, while for the authors and without `fine-tuning` they have mostly`Tumor` cells.
+
+## Conclusions
+
+Aggregating `Tumor` and `Mesenchymal` by their `Ann_Level2` subtype did not prevent the reassignment of `Tumor` cells to `Mesenchymal` during `fine-tuning`.
+With `fine-tuning`, most cells the authors labeled `Tumor` are still labeled `Mesenchymal` in most samples, as in `05` and `07`.
+The first-pass scores show the same pattern as before: most cells labeled `Mesenchymal` after `fine-tuning` had high first-pass scores, so the reassignment happens in the `fine-tuning` step and not in the initial scoring.
+
+Without `fine-tuning`, more than 85% of the authors' `Tumor` cells are labeled `Tumor`, and the overall agreement with the authors' labels increases in all samples.
+The `mean_pct_found` increases in 3 of the 4 samples, the Jaccard similarity between our labels and the authors' labels increases for all samples, and the UMAPs without `fine-tuning` look closer to the authors' annotations.
+However, without `fine-tuning` some labels capture fewer of the cells the authors found, so turning off `fine-tuning` improves precision more than it improves recall for some cell types.
+
+Overall, keeping the subtype diversity in the reference is not enough to fix the `Tumor` to `Mesenchymal` reassignment, and disabling `fine-tuning` has a much larger effect on the agreement with the authors' labels than the way the reference is aggregated.
+For now, we keep the previous aggregation as the default in `02-create-reference.R`, with `--aggregate_subtypes` available as an option.
+As a next step, we will compare the saved agreement tables from `05`, `07`, and this notebook to decide whether to run `SingleR` without `fine-tuning` in the cell typing workflow.
+
+
+## Session info
+
+```{r}
+sessionInfo()
+```
