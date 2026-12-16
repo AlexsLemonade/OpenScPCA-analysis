@@ -86,8 +86,6 @@ if (opts$threads > 1) {
 
 # Ann_Level1 labels to use directly; all other cells use their Ann_Level2 label
 level1_labels <- c("Tumor", "Mesenchymal")
-# Separator between the Ann_Level1 label and its subtype in the aggregation groups
-group_sep <- "|"
 
 
 # Helper functions -------------------------------------------------------------
