@@ -135,8 +135,8 @@ prepare_ref <- function(sce_file, level1_labels, aggregate_subtypes = FALSE, gro
 
 # Read and prepare references --------------------------------------------------
 
-prim_sce <- prepare_ref(opts$prim_sce_file, level1_labels, opts$aggregate_subtypes, group_sep)
-mets_sce <- prepare_ref(opts$mets_sce_file, level1_labels, opts$aggregate_subtypes, group_sep)
+prim_sce <- prepare_ref(opts$prim_sce_file, level1_labels, opts$aggregate_subtypes)
+mets_sce <- prepare_ref(opts$mets_sce_file, level1_labels, opts$aggregate_subtypes)
 
 # Report any labels found in only one reference.
 # These may be real biological differences, but they could also be naming
