@@ -232,7 +232,7 @@ plot_lung_confidence <- function(cells_long, lung_labels) {
 }
 
 
-# Histograms of delta.next for each label with versions side to side. 
+# Histograms of delta.next for each label with versions side to side.
 # Note that delta.next is not on the same scale with and without fine-tuning.
 # Each label for each version has its own y-axis,
 # while the x-axis is shared so labels can be compared across versions.
@@ -282,7 +282,7 @@ plot_score_heatmaps_paired <- function(annotations, sample_labels) {
   for (sample_label in sample_labels) {
     res <- annotations[[sample_label]]$results
     res_no_tune <- annotations[[sample_label]]$results_no_tune
-    
+
     label_annotation <- data.frame(
       `Fine tuned` = res$labels,
       `Not fine tuned` = res_no_tune$labels,
@@ -300,7 +300,7 @@ plot_score_heatmaps_paired <- function(annotations, sample_labels) {
       show.labels = FALSE,
       annotation_col = label_annotation,
       annotation_colors = list(
-        `Fine tuned` = sample_colors, 
+        `Fine tuned` = sample_colors,
         `Not fine tuned` = sample_colors
         ),
       annotation_legend = FALSE,
@@ -568,6 +568,56 @@ summarize_agreement_overall <- function(gt_long, agreement_per_type) {
       by = c("sample_label", "version")
     ) |>
     dplyr::arrange(sample_label, version)
+}
+
+# Annotate the test samples with a model, with and without fine-tuning,
+# and return the overall and per cell type agreement with the authors' labels.
+# Only the agreement tables are returned, so the annotations are not kept in memory.
+summarize_model_agreement <- function(model, test_samples, osteocar_cells, markers, bp_param) {
+  gt_long <- test_samples$rds_file |>
+    purrr::set_names(test_samples$sample_label) |>
+    purrr::map(annotate_sample, model = model, markers = markers, bp_param = bp_param) |>
+    combine_cells(test_samples) |>
+    # Keep only the cells matched to the authors' labels
+    dplyr::inner_join(osteocar_cells, by = c("submitter_id" = "original_sample_id", "barcode")) |>
+    pair_versions()
+
+  per_type <- summarize_agreement_per_type(gt_long)
+  list(
+    overall = summarize_agreement_overall(gt_long, per_type),
+    per_type = per_type
+  )
+}
+
+
+# Average the overall agreement across samples for each group in `by`.
+# pooled_pct_agree weights each sample by its number of matched cells,
+# while mean_pct_agree gives each sample the same weight.
+summarize_across_samples <- function(agreement_overall, by) {
+  agreement_overall |>
+    dplyr::summarize(
+      pooled_pct_agree = round(sum(overall_pct_agree * n_matched_cells) / sum(n_matched_cells), 1),
+      mean_pct_agree = round(mean(overall_pct_agree), 1),
+      mean_pct_found = round(mean(mean_pct_found), 1),
+      .by = {{ by }}
+    ) |>
+    dplyr::arrange(dplyr::desc(pooled_pct_agree))
+}
+
+# Heatmap of one agreement measure, with one column per reference and fine-tuning setting
+plot_measure_heatmap <- function(agreement_per_type, measure) {
+  agreement_per_type |>
+    dplyr::mutate(option = interaction(reference, version, sep = "\n", lex.order = TRUE)) |>
+    ggplot() +
+    aes(x = option, y = cell_type, fill = .data[[measure]]) +
+    geom_tile(color = "white") +
+    # White text on dark tiles and black on light ones; tiles without a value stay gray and unlabeled
+    geom_text(aes(label = round(.data[[measure]]), color = .data[[measure]] < 50), size = 2.5, na.rm = TRUE) +
+    scale_color_manual(values = c("TRUE" = "white", "FALSE" = "black"), guide = "none") +
+    scale_fill_viridis_c(limits = c(0, 100), na.value = "grey85") +
+    facet_wrap(vars(sample_label), ncol = 2) +
+    labs(x = NULL, y = NULL, fill = measure) +
+    theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 7))
 }
 
 
