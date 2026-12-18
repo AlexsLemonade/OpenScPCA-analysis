@@ -1,0 +1,370 @@
+---
+title: "Compare SingleR references and fine-tuning settings"
+author: "Karla Paniagua"
+date: "`r Sys.Date()`"
+output:
+  html_notebook:
+    toc: true
+    toc_float: true
+    code_folding: show
+---
+
+## Introduction
+
+In `05-evaluate-singler-osteocar-samples.Rmd`, `SingleR` with its default `fine.tune` setting reassigned most of the `Tumor` cells as `Mesenchymal` in `SCPCP000023` (samples present in `OsteoCAR`).
+To address this, we annotated the same four samples with models trained on three versions of the `OsteoCAR` reference, each with and without fine-tuning:
+
+- **By label** (`05-evaluate-singler-osteocar-samples.Rmd`): aggregated by cell type label, as in `02-create-reference.R`.
+- **By sample and label** (`07-evaluate-singler-sample-aggregated-reference.Rmd`): aggregated by sample and cell type label.
+- **By subtype** (`08-evaluate-singler-subtype-aggregated-reference.Rmd`): `Tumor` and `Mesenchymal` aggregated by their `Ann_Level2` subtypes, with the labels changed back to `Ann_Level1` afterwards.
+
+For each notebook, we saved the overall agreement and the agreement for each cell type with the authors' annotations. 
+We first compare the six combinations to determine which method best reproduces the authors' annotations and should therefore be used to annotate all samples.
+
+Since none of these methods fully resolved the `fine-tuning` issue, we then take the best combination and compare the three `SingleR` methods for identifying marker genes during model training (`de.method`) to investigate whether this can resolve the issue. 
+Nevertheless, the primary objective of this notebook remains to select the method that most closely agrees with the authors' annotations.
+
+## Setup
+
+```{r setup}
+suppressPackageStartupMessages({
+  library(ggplot2)
+})
+
+theme_set(theme_bw())
+# Find the root of the repository and set up paths for the module and results directories
+repository_base <- rprojroot::find_root(rprojroot::is_git_root)
+module_dir <- file.path(repository_base, "analyses", "cell-type-osteosarcoma")
+results_dir <- file.path(module_dir, "results", "singler-evaluation")
+scratch_dir <- file.path(module_dir, "scratch")
+data_dir <- file.path(repository_base, "data", "current")
+ref_dir <- file.path(module_dir, "references")
+bp_param <- BiocParallel::MulticoreParam(4)
+
+# Get the label_colors and version_levels
+source(file.path(module_dir, "/exploratory-notebooks/singler-evaluation-utils.R"))
+```
+
+```{r paths}
+# File name prefix of the saved tables for each reference, in the order they are shown
+reference_prefixes <- c(
+  "By label" = "osteocar-samples",
+  "By sample and label" = "osteocar-samples_sample-aggregated",
+  "By subtype" = "osteocar-samples_subtype-aggregated"
+)
+
+# Paths to the overall and per cell type agreement tables for each reference
+overall_files <- file.path(results_dir, glue::glue("{reference_prefixes}_agreement-overall.tsv"))
+per_type_files <- file.path(results_dir, glue::glue("{reference_prefixes}_agreement-per-cell-type.tsv"))
+
+stopifnot(
+  "Some agreement tables are missing; render notebooks 05, 07 and 08 first" =
+    all(file.exists(c(overall_files, per_type_files)))
+)
+
+# Aggregated references used in 05, 07 and 08, to train the models for the de.method comparison
+reference_files <- c(
+  "By label" = file.path(scratch_dir, "patient_aggregated-ref_osteocar.rds"),
+  "By sample and label" = file.path(scratch_dir, "patient_sample-aggregated-ref_osteocar.rds"),
+  "By subtype" = file.path(scratch_dir, "patient_subtype-aggregated-ref_osteocar.rds")
+)
+```
+
+## Read the agreement tables
+
+The overall tables have one row per sample and `fine-tuning` setting, and the per cell type tables one row per sample, `fine-tuning` setting and cell type.
+Both are created by the functions in `singler-evaluation-utils.R`, so all three references have the same columns.
+
+```{r read}
+# Define the coluumn data types
+overall_col_types <- readr::cols(
+  sample_label = "c",
+  version = "c",
+  n_matched_cells = "i",
+  overall_pct_agree = "d",
+  mean_pct_found = "d"
+)
+
+per_type_col_types <- readr::cols(
+  sample_label = "c",
+  version = "c",
+  cell_type = "c",
+  n_authors = "i",
+  n_both = "i",
+  pct_found = "d",
+  n_called = "i",
+  pct_correct = "d",
+  jaccard = "d"
+)
+
+# Read one table per reference, add a `reference` column,
+# and keep references and fine-tuning settings in a fixed order for tables and plots
+read_agreement <- function(files, col_types) {
+  files |>
+    purrr::set_names(names(reference_prefixes)) |>
+    purrr::map(\(file) readr::read_tsv(file, col_types = col_types)) |>
+    dplyr::bind_rows(.id = "reference") |>
+    dplyr::mutate(
+      reference = factor(reference, levels = names(reference_prefixes)),
+      version = factor(version, levels = version_levels)
+    )
+}
+
+# Read the overall and per cell type agreement tables for each reference
+agreement_overall <- read_agreement(overall_files, overall_col_types)
+agreement_per_type <- read_agreement(per_type_files, per_type_col_types)
+```
+
+All references were evaluated on the same samples and cells, so each sample should have the same number of cells matched to the authors' labels in every table.
+
+```{r check-cells}
+# TRUE if every sample has the same number of matched cells in every row of the table
+same_cells <- function(overall) {
+  nrow(dplyr::distinct(overall, sample_label, n_matched_cells)) == dplyr::n_distinct(overall$sample_label)
+}
+stopifnot(
+  "Every sample should be in all references" = all(table(agreement_overall$sample_label) == 2 * length(reference_prefixes)),
+  "Matched cells differ across references or settings" = same_cells(agreement_overall)
+)
+```
+
+## Overall agreement
+
+`overall_pct_agree` is the percent of cells with the same label as the authors. It is dominated by the most common cell type.
+`mean_pct_found` gives each of the authors' cell types the same weight, preventing the most common cell types from dominating.
+
+Open circles are labels with `fine-tuning` and filled circles labels without `fine-tuning`.
+
+```{r overall-plot}
+#| fig.width: 10
+#| fig.height: 5
+agreement_overall |>
+  # Pivot the overall agreement table to long format for plotting
+  tidyr::pivot_longer(c(overall_pct_agree, mean_pct_found), names_to = "measure", values_to = "pct") |>
+  # Plot overall agreement for each reference and sample
+  ggplot() +
+  aes(x = pct, y = reference, shape = version) +
+  geom_line(aes(group = reference), color = "grey70") +
+  geom_point(size = 3, stroke = 1) +
+  scale_shape_manual(values = purrr::set_names(c(1, 16), version_levels)) +
+  # Split sample names at the space and show them horizontally, so they are not cut
+  facet_grid(rows = vars(sample_label), cols = vars(measure), labeller = labeller(sample_label = label_wrap_gen(12))) +
+  xlim(0, 100) +
+  labs(x = "%", y = NULL, shape = NULL) +
+  theme(strip.text.y = element_text(angle = 0))
+```
+
+Below, we obtain the averages across samples.
+`pooled_pct_agree` weights each sample by its number of matched cells, while `mean_pct_agree` gives each sample the same weight.
+
+```{r overall-summary}
+# Summarize overall agreement across samples for each reference and version
+overall_summary <- summarize_across_samples(agreement_overall, c(reference, version))
+overall_summary
+```
+
+To test whether removing `fine-tuning` increases agreement, we perform a paired `t-test` for each reference, comparing the `overall_pct_agree` between the conditions with and without `fine-tuning` across the four samples.
+
+```{r fine-tune-test}
+# Perform paired t-test for each reference comparing overall agreement with and without fine-tuning
+agreement_overall |>
+  tidyr::pivot_wider(id_cols = c(sample_label, reference), names_from = version, values_from = overall_pct_agree) |>
+  dplyr::summarize(
+    mean_increase = round(mean(`Without fine-tuning` - `With fine-tuning`), 1),
+    p_value = signif(t.test(`Without fine-tuning`, `With fine-tuning`, paired = TRUE)$p.value, 2),
+    .by = reference
+  )
+```
+
+Without `fine-tuning`, overall agreement significantly increases in every sample with all three references, from 38-50% to 89-91% across samples (`pooled_pct_agree`), with the largest increases in `SCPCS000786` and `SCPCS000813`.
+In contrast, the three references differ by less than 3% without `fine-tuning`, and `mean_pct_found` is similar in all six combinations (51-55%), indicating that removing `fine-tuning` mainly improves the labels of the largest population.
+
+## Agreement of `Tumor` vs `Mesenchymal`
+
+For each cell type, both measures count the cells that the authors and `SingleR` gave the same label, but divide by a different total:
+
+- `pct_found` = matching cells / cells the **authors** labeled as that type. It shows how many of the authors' cells `SingleR` found.
+- `pct_correct` = matching cells / cells **`SingleR`** labeled as that type. It shows how many of `SingleR`'s labels are right.
+
+```{r tumor-mesenchymal}
+#| fig.width: 8
+#| fig.height: 8
+plot_tumor_mesenchymal(agreement_per_type, reference)
+```
+
+With`fine-tuning`, most of the authors' `Tumor` cells are labeled `Mesenchymal`: `Tumor` `pct_found` is 9-72%, and `Mesenchymal` is called in 2,329-6,786 cells per sample, while the authors labeled only 130-590 (`pct_correct` = 2-14%).
+Without `fine-tuning`, `Tumor` `pct_found` increases to 80-99%, and `pct_correct` to 87-97%, so the `Tumor` labels are mostly correct.
+The trade-off is `Mesenchymal`: fewer cells are labeled `Mesenchymal`, but more of them are correct (`pct_correct` 15-77%): only 4-35% of the authors' `Mesenchymal` cells are found, and in `SCPCS000813` only about 5%.
+The three references give very similar results, except in `SCPCS000784`, where aggregating by sample and label finds the most `Tumor` cells (96% vs. 81-85%) but also fewer `Mesenchymal` cells (13% vs. 29-35%), and fewer `Mesenchymal` cells (13% vs. 29-35%), although more of its `Mesenchymal` labels are correct (`pct_correct` 34% vs. 21-24%).
+
+### Best combination
+
+We select the combination with the highest `pooled_pct_agree`.
+
+```{r best-option}
+# Select the best combination based on the highest pooled_pct_agree
+best_option <- dplyr::slice_max(overall_summary, pooled_pct_agree, n = 1, with_ties = FALSE)
+best_reference <- as.character(best_option$reference)
+best_version <- as.character(best_option$version)
+# Used to name the new models and tables
+best_prefix <- reference_prefixes[[best_reference]]
+
+best_option
+```
+
+As we can observe, none of the methods we tried really solved the `fine-tuning` problem. However, without `fine-tuning`, the reference aggregated by sample and label gave the same label as the authors to 91% of the matched cells in the four samples (`pooled_pct_agree`), the highest of all the methods we tried, although only 1.5%-2.4% above the other two references.
+
+## Marker gene detection method
+
+Since changing how the reference is aggregated did not solve the problem, the last option we evaluate is changing how `SingleR` selects the marker genes. If the `Tumor` and `Mesenchymal` labels share most of their marker genes, a different selection method could give `SingleR` genes that separate them better.
+We test this only on the best combination above, the reference aggregated by sample and label without `fine-tuning`.
+
+`SingleR::trainSingleR()` can find the marker genes for each pair of labels in three ways (`de.method`): classic takes the genes with the largest `log-fold change` between the medians of the two labels (the original method, designed for bulk references), while `wilcox` and `t` use `Wilcoxon rank sum tests` and `Welch t-tests` between the profiles of the two labels.
+
+`03-train-singler-model.R` and the previous notebooks use `wilcox`. Here we train models with `t` and `classic` on the reference of the best combination, keeping all other settings, and compare the agreement with the authors' labels for its `fine-tuning` setting. 
+We use the default number of marker genes (`de.n`).
+
+### Samples and authors' labels
+
+The same four `SCPCP000023` samples as in `05`, `07` and `08`, matched to `OsteoCAR` by `submitter_id`.
+
+```{r samples}
+osteocar_cells <- load_osteocar_labels(ref_dir)
+
+test_samples <- tibble::tribble(
+  ~scpca_project_id, ~scpca_sample_id, ~sample_group, ~expect_lung_cells,
+  "SCPCP000023",     "SCPCS000813",    "primary",     FALSE,
+  "SCPCP000023",     "SCPCS000785",    "metastasis",  TRUE,
+  "SCPCP000023",     "SCPCS000784",    "primary",     FALSE,
+  "SCPCP000023",     "SCPCS000786",    "metastasis",  TRUE
+) |>
+  prepare_test_samples(
+    data_dir,
+    sample_map_file = file.path(ref_dir, "SCPCP000023-osteocar-samples.tsv"),
+    osteocar_samples = unique(osteocar_cells$original_sample_id)
+  )
+
+stopifnot("All samples should be in OsteoCAR" = all(test_samples$in_osteocar))
+
+# The marker genes are needed by annotate_sample()
+marker_genes <- readr::read_tsv(
+  file.path(module_dir, "marker-genes", "osteosarcoma-markers.tsv"),
+  col_types = readr::cols(.default = "c")
+)
+```
+
+### Train the models and annotate the samples
+
+The models are saved to `scratch` and read back if they already exist.
+
+```{r train-annotate}
+stopifnot(
+  "The reference of the best combination is missing" =
+    file.exists(reference_files[[best_reference]])
+)
+best_ref <- readr::read_rds(reference_files[[best_reference]])
+
+# Convert ScPCA Ensembl IDs to the symbols used in OsteoCAR, as in the training script.
+# All ScPCA SCEs have the same genes, so the first sample is enough.
+test_genes <- readr::read_rds(test_samples$rds_file[1]) |>
+  rOpenScPCA::sce_to_symbols(reference = "10x2020") |>
+  rownames()
+restrict_genes <- intersect(test_genes, rownames(best_ref))
+stopifnot("Too few genes shared with the reference" = length(restrict_genes) > 1000)
+
+de_agreement <- c("t", "classic") |>
+  purrr::set_names() |>
+  purrr::map(\(de_method) {
+    model_file <- file.path(scratch_dir, glue::glue("{best_prefix}_{de_method}-singler-model.rds"))
+    if (file.exists(model_file)) {
+      model <- readr::read_rds(model_file)
+    } else {
+      # Same settings as 03-train-singler-model.R, except de.method
+      model <- SingleR::trainSingleR(
+        ref = best_ref,
+        labels = best_ref$label,
+        de.method = de_method,
+        test.genes = test_genes,
+        restrict = restrict_genes,
+        # the reference is already aggregated
+        aggr.ref = FALSE,
+        BPPARAM = bp_param
+      )
+      readr::write_rds(model, model_file)
+    }
+
+    summarize_model_agreement(model, test_samples, osteocar_cells, marker_genes, bp_param)
+  })
+```
+
+### Compare the methods
+
+We add the `wilcox` results of the best combination from the saved tables, and keep only its `fine-tuning` setting.
+
+```{r combine-de}
+# Combine the new tables with the saved wilcox table for the best reference
+combine_de_tables <- function(table_name, saved_table) {
+  de_agreement |>
+    purrr::map(table_name) |>
+    dplyr::bind_rows(.id = "de_method") |>
+    dplyr::bind_rows(
+      saved_table |>
+        dplyr::filter(reference == best_reference) |>
+        dplyr::select(-reference) |>
+        dplyr::mutate(de_method = "wilcox")
+    ) |>
+    dplyr::mutate(de_method = factor(de_method, levels = c("wilcox", "t", "classic")))
+}
+
+# Combine the overall and per-type agreement tables for the best reference and all 3 methods
+de_overall <- combine_de_tables("overall", agreement_overall)
+de_per_type <- combine_de_tables("per_type", agreement_per_type)
+
+stopifnot("Matched cells differ across methods" = same_cells(de_overall))
+
+readr::write_tsv(de_overall, file.path(results_dir, glue::glue("{best_prefix}_de-method_agreement-overall.tsv")))
+readr::write_tsv(de_per_type, file.path(results_dir, glue::glue("{best_prefix}_de-method_agreement-per-cell-type.tsv")))
+```
+
+Overall agreement per sample, with one row per sample and `fine-tuning` setting and one column per method, followed by the averages across samples:
+
+```{r de-overall}
+# Pivot the overall agreement table to have one column per method and arrange by sample and version
+de_overall |>
+  tidyr::pivot_wider(id_cols = c(sample_label, version), names_from = de_method, values_from = overall_pct_agree) |>
+  dplyr::arrange(sample_label, version)
+
+summarize_across_samples(de_overall, c(version, de_method))
+```
+
+Below we observe the `Tumor` and `Mesenchymal` cells and their `pct_found` and `pct_correct`.
+If a method solves the problem, its `Tumor` `pct_found` with `fine-tuning` should be higher than the `Mesenchymal` value and closer to the value without `fine-tuning`, assigning more `Tumor` cells.
+
+```{r de-tumor-mesenchymal}
+#| fig.width: 8
+#| fig.height: 8
+plot_tumor_mesenchymal(de_per_type, de_method)
+```
+
+With `fine-tuning`, `t` method partially replicates the `Tumor` to `Mesenchymal` re-labeling problem (61-84% of the authors' `Tumor` cells found, compared to 16-72% with `wilcox`), while `classic` considerably reduces it (91-100%).
+Overall, `classic` without `fine-tuning` provides the best results for these two cell types: it finds the most `Tumor` cells in every sample (99-100%) and has the highest `Mesenchymal` `pct_correct` (24-100%), although it finds only 4-6% of the authors' `Mesenchymal` cells in the primaries.
+However, by default classic uses about 10 times more marker genes than `wilcox` and `t`, which use only the top 10 genes for each pair of labels, while classic uses `500 * (2/3)^log2(N)`.
+
+## Conclusions
+
+- **Fine-tuning:** with the default `wilcox` marker genes, `fine-tuning` labels most of the authors' `Tumor` cells as `Mesenchymal`, and none of the three references solved this problem.
+As we observed, removing the `fine-tuning` provides the main improvement, increasing the overall agreement with the authors' labels by about 40-50 percent in all samples and references.
+- **Reference:** without `fine-tuning`, aggregating by sample and label has the highest agreement with `wilcox` (91%) and with `classic` (93%), the highest among all of the combinations that we tried.
+However, the difference with the other two references is within 3%, so our choice of reference can also consider simplicity and run time.
+- **Marker gene detection method:** the `classic` method considerably reduces the `Tumor` to `Mesenchymal` problem with `fine-tuning`, and without `fine-tuning` it gives the best results for these two cell types.
+This could be related to the number of marker genes it uses, since `classic` uses about 10 times more genes than `wilcox` and `t` by default.
+- **Proposed settings:** since it provided the best results, we propose annotating all samples with the reference aggregated by sample and label, `de.method = "classic"` and `fine.tune = FALSE`.
+- **Trade-off:** the only trade-off is that few of the authors' `Mesenchymal` cells are found in the primary samples (4-6%). None of the settings we tried correctly labeled the `Mesenchymal` cells in the primaries: each combination of reference, `fine-tuning` and marker gene method either labeled many cells as `Mesenchymal` with few correct, or few cells with more correct.
+This suggests that `SingleR` struggles to separate them from `Tumor` cells based on expression alone, and not exactly because of the settings we selected.
+Since osteosarcoma tumor cells are of `mesenchymal` origin, their expression profiles are likely very similar, so small changes in the marker genes used are enough to move most cells from one label to the other, as we observed with `fine-tuning`.
+
+## Session info
+
+```{r session-info}
+sessionInfo()
+```
