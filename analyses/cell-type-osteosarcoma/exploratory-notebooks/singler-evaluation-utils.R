@@ -689,3 +689,34 @@ count_second_labels <- function(annotations, sample_labels, labels_keep) {
     dplyr::count(sample_label, label, second_label) |>
     dplyr::arrange(sample_label, label, dplyr::desc(n))
 }
+
+# `pct_found` against `pct_correct` for `Tumor` and `Mesenchymal`, with one column per cell type and
+# one row per value of `rows` (e.g., `reference` or `de_method`).
+# Points are colored by sample and shaped by fine-tuning setting, with a line connecting
+# the two settings of each sample.
+plot_tumor_mesenchymal <- function(agreement_per_type, rows) {
+  # Fixed colors for the four test samples, in alphabetical order
+  sample_labels <- sort(unique(agreement_per_type$sample_label))
+  stopifnot("The sample colors are defined for up to four samples" = length(sample_labels) <= 4)
+  sample_colors <- purrr::set_names(c("#E69F00", "#56B4E9", "#009E73", "#CC79A7")[seq_along(sample_labels)], sample_labels)
+
+  # Filter the agreement data for the relevant cell types and prepare the plot
+  agreement_per_type |>
+    dplyr::filter(cell_type %in% c("Tumor", "Mesenchymal")) |>
+    ggplot() +
+    aes(x = pct_correct, y = pct_found, color = sample_label, shape = version) +
+    geom_line(aes(group = sample_label), alpha = 0.5) +
+    geom_point(size = 3, stroke = 1) +
+    scale_color_manual(values = sample_colors) +
+    scale_shape_manual(values = purrr::set_names(c(17, 16), version_levels)) +
+    # Wrap the row labels and show them horizontally, so they are not cut
+    facet_grid(rows = vars({{ rows }}), cols = vars(cell_type), labeller = labeller(.rows = label_wrap_gen(10))) +
+    coord_equal(xlim = c(0, 100), ylim = c(0, 100)) +
+    labs(
+      x = "% pct_correct",
+      y = "% pct_found",
+      color = NULL,
+      shape = NULL
+    ) +
+    theme(strip.text.y = element_text(angle = 0))
+}

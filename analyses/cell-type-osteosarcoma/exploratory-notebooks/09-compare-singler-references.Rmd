@@ -185,12 +185,11 @@ For each cell type, both measures count the cells that the authors and `SingleR`
 
 - `pct_found` = matching cells / cells the **authors** labeled as that type. It shows how many of the authors' cells `SingleR` found.
 - `pct_correct` = matching cells / cells **`SingleR`** labeled as that type. It shows how many of `SingleR`'s labels are right.
+
 ```{r tumor-mesenchymal}
-# Filter and display agreement for `Tumor` and `Mesenchymal` cell types
-agreement_per_type |>
-  dplyr::filter(cell_type %in% c("Tumor", "Mesenchymal")) |>
-  dplyr::select(sample_label, cell_type, reference, version, n_authors, n_called, pct_found, pct_correct) |>
-  dplyr::arrange(sample_label, cell_type, reference, version)
+#| fig.width: 8
+#| fig.height: 8
+plot_tumor_mesenchymal(agreement_per_type, reference)
 ```
 
 With`fine-tuning`, most of the authors' `Tumor` cells are labeled `Mesenchymal`: `Tumor` `pct_found` is 9-72%, and `Mesenchymal` is called in 2,329-6,786 cells per sample, while the authors labeled only 130-590 (`pct_correct` = 2-14%).
@@ -338,19 +337,13 @@ de_overall |>
 summarize_across_samples(de_overall, c(version, de_method))
 ```
 
-Below we observe the `Tumor` and `Mesenchymal` cells, with one column per method for `pct_found` and `pct_correct`.
+Below we observe the `Tumor` and `Mesenchymal` cells and their `pct_found` and `pct_correct`.
 If a method solves the problem, its `Tumor` `pct_found` with `fine-tuning` should be higher than the `Mesenchymal` value and closer to the value without `fine-tuning`, assigning more `Tumor` cells.
 
 ```{r de-tumor-mesenchymal}
-# Pivot the per-type agreement table to have one column per method for `pct_found` and `pct_correct` and arrange by sample, cell type, and version
-de_per_type |>
-  dplyr::filter(cell_type %in% c("Tumor", "Mesenchymal")) |>
-  tidyr::pivot_wider(
-    id_cols = c(sample_label, cell_type, version),
-    names_from = de_method,
-    values_from = c(pct_found, pct_correct)
-  ) |>
-  dplyr::arrange(sample_label, cell_type, version)
+#| fig.width: 8
+#| fig.height: 8
+plot_tumor_mesenchymal(de_per_type, de_method)
 ```
 
 With `fine-tuning`, `t` method partially replicates the `Tumor` to `Mesenchymal` re-labeling problem (61-84% of the authors' `Tumor` cells found, compared to 16-72% with `wilcox`), while `classic` considerably reduces it (91-100%).
