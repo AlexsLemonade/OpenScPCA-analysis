@@ -37,6 +37,9 @@ repository_base <- rprojroot::find_root(rprojroot::is_git_root)
 module_dir <- file.path(repository_base, "analyses", "cell-type-osteosarcoma")
 results_dir <- file.path(module_dir, "results", "singler-evaluation")
 scratch_dir <- file.path(module_dir, "scratch")
+data_dir <- file.path(repository_base, "data", "current")
+ref_dir <- file.path(module_dir, "references")
+bp_param <- BiocParallel::MulticoreParam(4)
 
 # Get the label_colors and version_levels
 source(file.path(module_dir, "/exploratory-notebooks/singler-evaluation-utils.R"))
