@@ -350,14 +350,75 @@ With `fine-tuning`, `t` method partially replicates the `Tumor` to `Mesenchymal`
 Overall, `classic` without `fine-tuning` provides the best results for these two cell types: it finds the most `Tumor` cells in every sample (99-100%) and has the highest `Mesenchymal` `pct_correct` (24-100%), although it finds only 4-6% of the authors' `Mesenchymal` cells in the primaries.
 However, by default classic uses about 10 times more marker genes than `wilcox` and `t`, which use only the top 10 genes for each pair of labels, while classic uses `500 * (2/3)^log2(N)`.
 
+### Same number of marker genes
+
+To check whether the improvement with `classic` comes from the number of marker genes rather than how they are selected, we train the three methods with the same number of marker genes per pair of labels, using the approximate default for `classic`.
+We also record the training time of each method.
+
+```{r de-n}
+# Number of marker genes per pair of labels in the saved classic model
+classic_model <- readr::read_rds(file.path(scratch_dir, glue::glue("{best_prefix}_classic-singler-model.rds")))
+classic_de_n <- max(lengths(unlist(classic_model$markers$full, recursive = FALSE)))
+classic_de_n
+
+# Train a model on the best reference with the same settings as above
+train_best <- function(de_method, de_n = NULL) {
+  SingleR::trainSingleR(
+    ref = best_ref,
+    labels = best_ref$label,
+    de.method = de_method,
+    de.n = de_n,
+    test.genes = test_genes,
+    restrict = restrict_genes,
+    aggr.ref = FALSE,
+    BPPARAM = bp_param
+  )
+}
+
+# Training time in seconds; wilcox and t use the classic number of marker genes
+training_seconds <- c(
+  wilcox = system.time(wilcox_model <- train_best("wilcox", classic_de_n))[["elapsed"]],
+  t = system.time(t_model <- train_best("t", classic_de_n))[["elapsed"]],
+  classic = system.time(train_best("classic"))[["elapsed"]]
+)
+training_seconds
+
+# Annotate the samples with the new models; classic results are from the comparison above
+de_n_agreement <- list(
+  wilcox = summarize_model_agreement(wilcox_model, test_samples, osteocar_cells, marker_genes, bp_param),
+  t = summarize_model_agreement(t_model, test_samples, osteocar_cells, marker_genes, bp_param),
+  classic = de_agreement$classic
+)
+```
+
+Overall agreement averaged across samples:
+
+```{r de-n-overall}
+# Combine one agreement table across the three methods
+bind_de_n <- function(table_name) {
+  de_n_agreement |>
+    purrr::map(table_name) |>
+    dplyr::bind_rows(.id = "de_method") |>
+    dplyr::mutate(de_method = factor(de_method, levels = names(de_n_agreement)))
+}
+
+de_n_overall <- bind_de_n("overall")
+de_n_per_type <- bind_de_n("per_type")
+summarize_across_samples(de_n_overall, c(version, de_method))
+```
+
+With the same number of marker genes as classic (`de.n` = 117), the `Tumor` to `Mesenchymal` reassignment issue almost disappears for `wilcox` and `t` (`pooled_pct_agree` 83% and 89%). We can conclude that the problem was mainly caused by the small number of marker genes. 
+Without `fine-tuning`, the three methods give practically the same agreement (92.5-93.0%). However, the training and annotation time  increases for `t` and `wilcox`. The `classic` method still has the highest agreement in both settings, while training was slightly faster for `t` (1.016 seconds), followed by `classic` (1.332 seconds) and `wilcox` (3.120 seconds)
+
 ## Conclusions
 
 - **Fine-tuning:** with the default `wilcox` marker genes, `fine-tuning` labels most of the authors' `Tumor` cells as `Mesenchymal`, and none of the three references solved this problem.
 As we observed, removing the `fine-tuning` provides the main improvement, increasing the overall agreement with the authors' labels by about 40-50 percent in all samples and references.
 - **Reference:** without `fine-tuning`, aggregating by sample and label has the highest agreement with `wilcox` (91%) and with `classic` (93%), the highest among all of the combinations that we tried.
 However, the difference with the other two references is within 3%, so our choice of reference can also consider simplicity and run time.
-- **Marker gene detection method:** the `classic` method considerably reduces the `Tumor` to `Mesenchymal` problem with `fine-tuning`, and without `fine-tuning` it gives the best results for these two cell types.
-This could be related to the number of marker genes it uses, since `classic` uses about 10 times more genes than `wilcox` and `t` by default.
+- **Marker gene detection method:** the `Tumor` to `Mesenchymal` problem with `fine-tuning` was mainly caused by the small default number of marker genes used by `wilcox` and `t` (10 per pair of labels).
+With the same number of genes as `classic` (117), all three methods give practically the same agreement without `fine-tuning` (92.5-93.0%), and training takes a few seconds with all of them.
+We chose `classic` because it had the highest agreement both with and without `fine-tuning`.
 - **Proposed settings:** since it provided the best results, we propose annotating all samples with the reference aggregated by sample and label, `de.method = "classic"` and `fine.tune = FALSE`.
 - **Trade-off:** the only trade-off is that few of the authors' `Mesenchymal` cells are found in the primary samples (4-6%). None of the settings we tried correctly labeled the `Mesenchymal` cells in the primaries: each combination of reference, `fine-tuning` and marker gene method either labeled many cells as `Mesenchymal` with few correct, or few cells with more correct.
 This suggests that `SingleR` struggles to separate them from `Tumor` cells based on expression alone, and not exactly because of the settings we selected.

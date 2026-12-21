@@ -262,7 +262,7 @@ plot_delta_next <- function(cells_long, sample_labels, binwidth = 0.01) {
         cols = vars(version),
         scales = "free_y",
         # Split cell names by underscores and replace with line breaks for better readability
-         labeller = labeller(pruned_label = \(x) stringr::str_replace_all(x, "_", "\n"))
+        labeller = labeller(pruned_label = \(x) stringr::str_replace_all(x, "_", "\n"))
       ) +
       labs(
         title = label,
@@ -295,14 +295,14 @@ plot_score_heatmaps_paired <- function(annotations, sample_labels) {
     sample_colors <- label_colors[names(label_colors) %in% present_labels]
 
     # build the heatmap without annotation legends, and without drawing it yet
-    heatmap<-SingleR::plotScoreHeatmap(
+    heatmap <- SingleR::plotScoreHeatmap(
       res,
       show.labels = FALSE,
       annotation_col = label_annotation,
       annotation_colors = list(
         `Fine tuned` = sample_colors,
         `Not fine tuned` = sample_colors
-        ),
+      ),
       annotation_legend = FALSE,
       main = sample_label,
       silent = TRUE
@@ -513,7 +513,6 @@ prepare_test_samples <- function(selected_samples, data_dir, sample_map_file = N
   )
   test_samples
 }
-
 
 
 # Agreement with the authors' labels for each cell type, sample and version:
