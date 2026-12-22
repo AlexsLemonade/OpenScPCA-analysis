@@ -127,11 +127,6 @@ Rscript "${script_dir}/02-create-reference.R" \
  
 # Train SingleR model ------------------------------------------------------
 # The ScPCA SCE defines the genes the model expects in query data
-# By default, marker genes are found with de.method = "classic"
-Rscript "${script_dir}/03-train-singler-model.R" \
-  --ref_file "${harmonized_ref_file}" \
-  --sce_file "${scpca_sce_file}" \
-  --singler_model_file "${singler_model_file}" \
 Rscript "${script_dir}/03-train-singler-model.R" \
   --ref_file "${harmonized_ref_file}" \
   --sce_file "${scpca_sce_file}" \
