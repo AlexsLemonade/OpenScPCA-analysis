@@ -92,12 +92,12 @@ sce <- readRDS(opts$sce_file)
 sce <- rOpenScPCA::sce_to_symbols(sce, reference = "10x2020")
 # Perform the annotation using the provided model and parallelization parameter
 singler_result <- SingleR::classifySingleR(
-    sce,
-    singler_model,
-    # no fine-tuning by default (see notebook 09-compare-singler-references.Rmd)
-    fine.tune = opts$fine_tune,
-    BPPARAM = bp_param
-  )
+  sce,
+  singler_model,
+  # no fine-tuning by default (see notebook 09-compare-singler-references.Rmd)
+  fine.tune = opts$fine_tune,
+  BPPARAM = bp_param
+)
 
 # Export -----------------------------------------------------------------------
 # Extract TSV to save separately

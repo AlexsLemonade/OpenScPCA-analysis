@@ -117,7 +117,8 @@ fi
 
 # Create harmonized, aggregated SingleR reference --------------------------
 # The primary and metastasis references are combined into one reference with
-# harmonized labels.
+# harmonized labels. By default, cells are aggregated by cell type label and sample,
+# the approach selected in notebook 09-compare-singler-references.Rmd
 Rscript "${script_dir}/02-create-reference.R" \
   --prim_sce_file "${ref_prefix}_prim_sce.rds" \
   --mets_sce_file "${ref_prefix}_mets_sce.rds" \
@@ -126,6 +127,7 @@ Rscript "${script_dir}/02-create-reference.R" \
  
 # Train SingleR model ------------------------------------------------------
 # The ScPCA SCE defines the genes the model expects in query data
+# By default, marker genes are found with de.method = "classic"
 Rscript "${script_dir}/03-train-singler-model.R" \
   --ref_file "${harmonized_ref_file}" \
   --sce_file "${scpca_sce_file}" \
@@ -134,6 +136,7 @@ Rscript "${script_dir}/03-train-singler-model.R" \
 
 # Annotate osteosarcoma samples --------------------------------------------
 # Run SingleR on all samples in the osteosarcoma projects
+# By default, SingleR does not fine-tune the labels
 annotation_project_ids="SCPCP000017 SCPCP000018 SCPCP000023"
 singler_results_dir="results"
 
