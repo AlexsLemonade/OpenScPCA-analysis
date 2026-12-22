@@ -43,7 +43,7 @@ option_list <- list(
     opt_str = c("--fine_tune"),
     action = "store_true",
     default = FALSE,
-    help = "Whether SingleR fine-tunes the labels of each cell. Default: FALSE"
+    help = "Perform SingleR fine-tuning of cell labels. Default is no fine tuning"
   ),
   make_option(
     opt_str = c("--threads"),

@@ -46,7 +46,7 @@ option_list <- list(
     opt_str = c("--de_method"),
     type = "character",
     default = "classic",
-    help = "Method SingleR uses to find marker genes between labels: 'classic', 'wilcox', or 't'. Default: classic"
+    help = "Method SingleR uses to find marker genes between labels: 'classic', 'wilcox', or 't'. Default: %default"
   ),
   make_option(
     opt_str = c("--threads"),

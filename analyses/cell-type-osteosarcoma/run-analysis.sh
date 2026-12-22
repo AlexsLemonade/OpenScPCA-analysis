@@ -132,11 +132,16 @@ Rscript "${script_dir}/03-train-singler-model.R" \
   --ref_file "${harmonized_ref_file}" \
   --sce_file "${scpca_sce_file}" \
   --singler_model_file "${singler_model_file}" \
+Rscript "${script_dir}/03-train-singler-model.R" \
+  --ref_file "${harmonized_ref_file}" \
+  --sce_file "${scpca_sce_file}" \
+  --singler_model_file "${singler_model_file}" \
+  --de_method classic \
   --threads $threads
 
 # Annotate osteosarcoma samples --------------------------------------------
 # Run SingleR on all samples in the osteosarcoma projects
-# By default, SingleR does not fine-tune the labels
+# By default, the `04-annotate-sample-singler.R` script does not fine-tune the labels
 annotation_project_ids="SCPCP000017 SCPCP000018 SCPCP000023"
 singler_results_dir="results"
 
