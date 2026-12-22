@@ -276,7 +276,8 @@ de_agreement <- c("t", "classic") |>
   purrr::set_names() |>
   purrr::map(\(de_method) {
     model_file <- file.path(scratch_dir, glue::glue("{best_prefix}_{de_method}-singler-model.rds"))
-    if (file.exists(model_file)) {
+    if (file.exists(model_file) &&
+        file.info(model_file)$mtime >= file.info(reference_files[[best_reference]])$mtime) {
       model <- readr::read_rds(model_file)
     } else {
       # Same settings as 03-train-singler-model.R, except de.method
