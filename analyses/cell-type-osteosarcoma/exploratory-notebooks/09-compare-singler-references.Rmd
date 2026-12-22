@@ -63,8 +63,10 @@ stopifnot(
 )
 
 # Aggregated references used in 05, 07 and 08, to train the models for the de.method comparison
+# "By label" is created by `run-analysis.sh`, "By sample and label" by notebook 07, and
+# "By subtype" by running 02-create-reference.R with --aggregate_subtypes (see notebook 08)
 reference_files <- c(
-  "By label" = file.path(scratch_dir, "patient_aggregated-ref_osteocar.rds"),
+  "By label" = file.path(ref_dir, "patient_harmonized_aggr_ref.rds"),
   "By sample and label" = file.path(scratch_dir, "patient_sample-aggregated-ref_osteocar.rds"),
   "By subtype" = file.path(scratch_dir, "patient_subtype-aggregated-ref_osteocar.rds")
 )
@@ -277,7 +279,7 @@ de_agreement <- c("t", "classic") |>
   purrr::map(\(de_method) {
     model_file <- file.path(scratch_dir, glue::glue("{best_prefix}_{de_method}-singler-model.rds"))
     if (file.exists(model_file) &&
-        file.info(model_file)$mtime >= file.info(reference_files[[best_reference]])$mtime) {
+      file.info(model_file)$mtime >= file.info(reference_files[[best_reference]])$mtime) {
       model <- readr::read_rds(model_file)
     } else {
       # Same settings as 03-train-singler-model.R, except de.method
