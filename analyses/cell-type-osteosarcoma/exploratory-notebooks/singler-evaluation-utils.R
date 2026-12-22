@@ -232,7 +232,7 @@ plot_lung_confidence <- function(cells_long, lung_labels) {
 }
 
 
-# Histograms of delta.next for each label with versions side to side. 
+# Histograms of delta.next for each label with versions side to side.
 # Note that delta.next is not on the same scale with and without fine-tuning.
 # Each label for each version has its own y-axis,
 # while the x-axis is shared so labels can be compared across versions.
@@ -262,7 +262,7 @@ plot_delta_next <- function(cells_long, sample_labels, binwidth = 0.01) {
         cols = vars(version),
         scales = "free_y",
         # Split cell names by underscores and replace with line breaks for better readability
-         labeller = labeller(pruned_label = \(x) stringr::str_replace_all(x, "_", "\n"))
+        labeller = labeller(pruned_label = \(x) stringr::str_replace_all(x, "_", "\n"))
       ) +
       labs(
         title = label,
@@ -282,7 +282,7 @@ plot_score_heatmaps_paired <- function(annotations, sample_labels) {
   for (sample_label in sample_labels) {
     res <- annotations[[sample_label]]$results
     res_no_tune <- annotations[[sample_label]]$results_no_tune
-    
+
     label_annotation <- data.frame(
       `Fine tuned` = res$labels,
       `Not fine tuned` = res_no_tune$labels,
@@ -295,14 +295,14 @@ plot_score_heatmaps_paired <- function(annotations, sample_labels) {
     sample_colors <- label_colors[names(label_colors) %in% present_labels]
 
     # build the heatmap without annotation legends, and without drawing it yet
-    heatmap<-SingleR::plotScoreHeatmap(
+    heatmap <- SingleR::plotScoreHeatmap(
       res,
       show.labels = FALSE,
       annotation_col = label_annotation,
       annotation_colors = list(
-        `Fine tuned` = sample_colors, 
+        `Fine tuned` = sample_colors,
         `Not fine tuned` = sample_colors
-        ),
+      ),
       annotation_legend = FALSE,
       main = sample_label,
       silent = TRUE
@@ -515,7 +515,6 @@ prepare_test_samples <- function(selected_samples, data_dir, sample_map_file = N
 }
 
 
-
 # Agreement with the authors' labels for each cell type, sample and version:
 #   pct_found: of the authors' cells of a type, the percent we gave the same label
 #   pct_correct: of the cells we gave a label, the percent the authors gave the same label
@@ -568,6 +567,56 @@ summarize_agreement_overall <- function(gt_long, agreement_per_type) {
       by = c("sample_label", "version")
     ) |>
     dplyr::arrange(sample_label, version)
+}
+
+# Annotate the test samples with a model, with and without fine-tuning,
+# and return the overall and per cell type agreement with the authors' labels.
+# Only the agreement tables are returned, so the annotations are not kept in memory.
+summarize_model_agreement <- function(model, test_samples, osteocar_cells, markers, bp_param) {
+  gt_long <- test_samples$rds_file |>
+    purrr::set_names(test_samples$sample_label) |>
+    purrr::map(annotate_sample, model = model, markers = markers, bp_param = bp_param) |>
+    combine_cells(test_samples) |>
+    # Keep only the cells matched to the authors' labels
+    dplyr::inner_join(osteocar_cells, by = c("submitter_id" = "original_sample_id", "barcode")) |>
+    pair_versions()
+
+  per_type <- summarize_agreement_per_type(gt_long)
+  list(
+    overall = summarize_agreement_overall(gt_long, per_type),
+    per_type = per_type
+  )
+}
+
+
+# Average the overall agreement across samples for each group in `by`.
+# pooled_pct_agree weights each sample by its number of matched cells,
+# while mean_pct_agree gives each sample the same weight.
+summarize_across_samples <- function(agreement_overall, by) {
+  agreement_overall |>
+    dplyr::summarize(
+      pooled_pct_agree = round(sum(overall_pct_agree * n_matched_cells) / sum(n_matched_cells), 1),
+      mean_pct_agree = round(mean(overall_pct_agree), 1),
+      mean_pct_found = round(mean(mean_pct_found), 1),
+      .by = {{ by }}
+    ) |>
+    dplyr::arrange(dplyr::desc(pooled_pct_agree))
+}
+
+# Heatmap of one agreement measure, with one column per reference and fine-tuning setting
+plot_measure_heatmap <- function(agreement_per_type, measure) {
+  agreement_per_type |>
+    dplyr::mutate(option = interaction(reference, version, sep = "\n", lex.order = TRUE)) |>
+    ggplot() +
+    aes(x = option, y = cell_type, fill = .data[[measure]]) +
+    geom_tile(color = "white") +
+    # White text on dark tiles and black on light ones; tiles without a value stay gray and unlabeled
+    geom_text(aes(label = round(.data[[measure]]), color = .data[[measure]] < 50), size = 2.5, na.rm = TRUE) +
+    scale_color_manual(values = c("TRUE" = "white", "FALSE" = "black"), guide = "none") +
+    scale_fill_viridis_c(limits = c(0, 100), na.value = "grey85") +
+    facet_wrap(vars(sample_label), ncol = 2) +
+    labs(x = NULL, y = NULL, fill = measure) +
+    theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 7))
 }
 
 
@@ -638,4 +687,35 @@ count_second_labels <- function(annotations, sample_labels, labels_keep) {
     dplyr::filter(label %in% labels_keep) |>
     dplyr::count(sample_label, label, second_label) |>
     dplyr::arrange(sample_label, label, dplyr::desc(n))
+}
+
+# `pct_found` against `pct_correct` for `Tumor` and `Mesenchymal`, with one column per cell type and
+# one row per value of `rows` (e.g., `reference` or `de_method`).
+# Points are colored by sample and shaped by fine-tuning setting, with a line connecting
+# the two settings of each sample.
+plot_tumor_mesenchymal <- function(agreement_per_type, rows) {
+  # Fixed colors for the four test samples, in alphabetical order
+  sample_labels <- sort(unique(agreement_per_type$sample_label))
+  stopifnot("The sample colors are defined for up to four samples" = length(sample_labels) <= 4)
+  sample_colors <- purrr::set_names(c("#E69F00", "#56B4E9", "#009E73", "#CC79A7")[seq_along(sample_labels)], sample_labels)
+
+  # Filter the agreement data for the relevant cell types and prepare the plot
+  agreement_per_type |>
+    dplyr::filter(cell_type %in% c("Tumor", "Mesenchymal")) |>
+    ggplot() +
+    aes(x = pct_correct, y = pct_found, color = sample_label, shape = version) +
+    geom_line(aes(group = sample_label), alpha = 0.5) +
+    geom_point(size = 3, stroke = 1) +
+    scale_color_manual(values = sample_colors) +
+    scale_shape_manual(values = purrr::set_names(c(17, 16), version_levels)) +
+    # Wrap the row labels and show them horizontally, so they are not cut
+    facet_grid(rows = vars({{ rows }}), cols = vars(cell_type), labeller = labeller(.rows = label_wrap_gen(10))) +
+    coord_equal(xlim = c(0, 100), ylim = c(0, 100)) +
+    labs(
+      x = "% pct_correct",
+      y = "% pct_found",
+      color = NULL,
+      shape = NULL
+    ) +
+    theme(strip.text.y = element_text(angle = 0))
 }
