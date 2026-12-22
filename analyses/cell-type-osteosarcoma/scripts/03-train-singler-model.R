@@ -43,6 +43,12 @@ option_list <- list(
     help = "Whether to remove mitochondrial and ribosomal genes from the reference before training the model. Default: FALSE"
   ),
   make_option(
+    opt_str = c("--de_method"),
+    type = "character",
+    default = "classic",
+    help = "Method SingleR uses to find marker genes between labels: 'classic', 'wilcox', or 't'. Default: classic"
+  ),
+  make_option(
     opt_str = c("--threads"),
     type = "integer",
     default = 4,
@@ -62,7 +68,8 @@ opts <- parse_args(OptionParser(option_list = option_list))
 stopifnot(
   "ref_file does not exist" = file.exists(opts$ref_file),
   "sce_file does not exist" = file.exists(opts$sce_file),
-  "singler_model_file is required" = opts$singler_model_file != ""
+  "singler_model_file is required" = opts$singler_model_file != "",
+  "de_method must be 'classic', 'wilcox', or 't'" = opts$de_method %in% c("classic", "wilcox", "t")
 )
 
 # Set random seed for reproducibility
@@ -130,8 +137,9 @@ stopifnot(
 osteocar_trained <- SingleR::trainSingleR(
   ref = osteocar_ref,
   labels = osteocar_ref$label,
-  # the aggregated reference is still fairly sparse, so wilcox is appropriate
-  de.method = "wilcox",
+  # "classic" (default) method was selected by comparing references and settings
+  # in notebook 09-compare-singler-references.Rmd
+  de.method = opts$de_method,
   # the genes the query SCEs will have, after converting them to symbols with
   # rOpenScPCA::sce_to_symbols(); without this, SingleR expects the query to have
   # exactly the same genes, in the same order, as the reference

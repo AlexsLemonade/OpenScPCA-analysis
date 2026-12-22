@@ -9,13 +9,16 @@
 # Labels are harmonized across both references, so e.g. tumor cells in the
 # primary and metastasis references receive the same label.
 #
+# --aggregation sets how cells are grouped for SingleR::aggregateReference():
+# - "sample" (default): by cell type label and sample, so each label gets
+#   profiles from each sample; the sample is kept in the `sample_id` column
+# - "label": by cell type label only
+# - "subtype": Tumor and Mesenchymal cells by their Ann_Level2 subtype, all
+#   other cells by their label
+# In all cases, `label` in the output holds the cell type label, and the
+# aggregation group of each profile is kept in the `aggr_group` column.
+#
 # sets limit to 48 GB, needed for reading in the large SCE files
-#
-# With --aggregate_subtypes, Tumor and Mesenchymal cells are aggregated by their
-# Ann_Level2 subtype, so each subtype gets its own profiles, and the labels are
-# changed back to Ann_Level1 afterwards. The aggregation group of each profile is
-# kept in the `aggr_group` column of the output.
-#
 mem.maxVSize(48000)
 
 library(optparse)
@@ -55,10 +58,16 @@ option_list <- list(
     help = "Random seed, used for the clustering in SingleR::aggregateReference()"
   ),
   make_option(
-    opt_str = c("--aggregate_subtypes"),
-    action = "store_true",
-    default = FALSE,
-    help = "Aggregate Tumor and Mesenchymal cells by their Ann_Level2 subtype, then change the labels back to Ann_Level1"
+    opt_str = c("--aggregation"),
+    type = "character",
+    default = "sample",
+    help = "How to group cells for SingleR::aggregateReference(): 'sample' (by label and sample), 'label', or 'subtype' (Tumor and Mesenchymal by Ann_Level2 subtype). Default: sample"
+  ),
+  make_option(
+    opt_str = c("--sample_col"),
+    type = "character",
+    default = "sample_name",
+    help = "Column in the reference colData with the sample IDs, used with --aggregation sample"
   )
 )
 
@@ -68,7 +77,9 @@ opts <- parse_args(OptionParser(option_list = option_list))
 stopifnot(
   "prim_sce_file does not exist" = !is.null(opts$prim_sce_file) && file.exists(opts$prim_sce_file),
   "mets_sce_file does not exist" = !is.null(opts$mets_sce_file) && file.exists(opts$mets_sce_file),
-  "output_ref_file is required" = !is.null(opts$output_ref_file)
+  "output_ref_file is required" = !is.null(opts$output_ref_file),
+  "aggregation must be one of 'sample', 'label', or 'subtype'" =
+    opts$aggregation %in% c("sample", "label", "subtype")
 )
 
 # load the bigger libraries after passing checks
@@ -86,19 +97,25 @@ if (opts$threads > 1) {
 
 # Ann_Level1 labels to use directly; all other cells use their Ann_Level2 label
 level1_labels <- c("Tumor", "Mesenchymal")
+# Separator used in the aggregation groups; must not be found in any label or sample ID
+group_sep <- "|"
 
 
 # Helper functions -------------------------------------------------------------
 
-# Read in an SCE reference, keep only what is needed, add `combined_label`
-# and `aggr_group` for aggregation groups if `aggregate_subtypes` is TRUE
-prepare_ref <- function(sce_file, level1_labels, aggregate_subtypes = FALSE, group_sep = "|") {
+# Read in an SCE reference, keep only what is needed, and add `combined_label`
+# and the aggregation group `aggr_group`
+prepare_ref <- function(sce_file, level1_labels, aggregation, sample_col, group_sep = "|") {
   sce <- readr::read_rds(sce_file)
 
+  required_cols <- c("Ann_Level1", "Ann_Level2")
+  if (aggregation == "sample") {
+    required_cols <- c(required_cols, sample_col)
+  }
   stopifnot(
     "logcounts assay is missing from the reference" = "logcounts" %in% assayNames(sce),
-    "Ann_Level1 and Ann_Level2 must be present in colData" =
-      all(c("Ann_Level1", "Ann_Level2") %in% colnames(colData(sce)))
+    "Ann_Level1, Ann_Level2 (and sample_col with --aggregation sample) must be present in colData" =
+      all(required_cols %in% colnames(colData(sce)))
   )
 
   # only logcounts are needed for aggregation, so drop other assays to save memory
@@ -107,36 +124,45 @@ prepare_ref <- function(sce_file, level1_labels, aggregate_subtypes = FALSE, gro
   ann_level1 <- as.character(sce$Ann_Level1)
   ann_level2 <- as.character(sce$Ann_Level2)
   is_level1 <- ann_level1 %in% level1_labels
+  sample_ids <- if (aggregation == "sample") as.character(sce[[sample_col]])
 
-    stopifnot(
-    "group_sep is found in some Ann_Level1 or Ann_Level2 labels" =
-      !any(grepl(group_sep, c(ann_level1, ann_level2), fixed = TRUE))
+  stopifnot(
+    "group_sep is found in some labels or sample IDs" =
+      !any(grepl(group_sep, c(ann_level1, ann_level2, sample_ids), fixed = TRUE))
   )
 
   sce$combined_label <- ifelse(
     is_level1, ann_level1, ann_level2
   )
-  # With subtypes, Tumor and Mesenchymal cells are grouped as e.g. "Tumor|<subtype>";
-  # cells without a subtype keep their Ann_Level1 label
-  if (aggregate_subtypes) {
-    sce$aggr_group <- ifelse(
+  # Aggregation groups start with the cell type label, so it can be recovered after
+  # aggregation: "<label>|<sample>" for samples, and "Tumor|<subtype>" for subtypes
+  # (Tumor and Mesenchymal cells without a subtype keep their Ann_Level1 label)
+  sce$aggr_group <- switch(aggregation,
+    sample = paste(sce$combined_label, sample_ids, sep = group_sep),
+    label = sce$combined_label,
+    subtype = ifelse(
       is_level1 & !is.na(ann_level2),
       paste(ann_level1, ann_level2, sep = group_sep),
       sce$combined_label
     )
-  } else {
-    sce$aggr_group <- sce$combined_label
+  )
+
+  # remove any cells without a label (or without a sample ID when aggregating by sample)
+  keep_cells <- !is.na(sce$combined_label)
+  if (aggregation == "sample") {
+    keep_cells <- keep_cells & !is.na(sample_ids)
   }
-
-  # remove any cells without a label if any
-  sce[, !is.na(sce$combined_label)]
+  sce[, keep_cells]
 }
-
 
 # Read and prepare references --------------------------------------------------
 
-prim_sce <- prepare_ref(opts$prim_sce_file, level1_labels, opts$aggregate_subtypes)
-mets_sce <- prepare_ref(opts$mets_sce_file, level1_labels, opts$aggregate_subtypes)
+prim_sce <- prepare_ref(
+  opts$prim_sce_file, level1_labels, opts$aggregation, opts$sample_col, group_sep
+)
+mets_sce <- prepare_ref(
+  opts$mets_sce_file, level1_labels, opts$aggregation, opts$sample_col, group_sep
+)
 
 # Report any labels found in only one reference.
 # These may be real biological differences, but they could also be naming
@@ -195,14 +221,21 @@ stopifnot(
 harmonized_ref <- cbind(aggr_refs$prim, aggr_refs$mets)
 
 # aggregateReference() stores the aggregation group in `label`, so we keep it in
-# `aggr_group` and set `label` to the part before group_sep (the Ann_Level1 label
-# for subtypes, or the unchanged label otherwise)
+# `aggr_group` and set `label` to the part before group_sep (the cell type label)
 harmonized_ref$aggr_group <- harmonized_ref$label
 harmonized_ref$label <- stringr::word(
   harmonized_ref$aggr_group,
   start = 1,
-  sep = stringr::fixed("|")
+  sep = stringr::fixed(group_sep)
 )
+# with sample aggregation, keep the sample of each profile (the part after group_sep)
+if (opts$aggregation == "sample") {
+  harmonized_ref$sample_id <- stringr::word(
+    harmonized_ref$aggr_group,
+    start = 2,
+    sep = stringr::fixed(group_sep)
+  )
+}
 
 message(
   "Number of aggregated profiles per label: ",

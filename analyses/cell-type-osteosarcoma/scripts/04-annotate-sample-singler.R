@@ -40,6 +40,12 @@ option_list <- list(
     help = "Path to output RDS file to save the full SingleR result DataFrame"
   ),
   make_option(
+    opt_str = c("--fine_tune"),
+    action = "store_true",
+    default = FALSE,
+    help = "Whether SingleR fine-tunes the labels of each cell. Default: FALSE"
+  ),
+  make_option(
     opt_str = c("--threads"),
     type = "integer",
     default = 4,
@@ -82,12 +88,14 @@ fs::dir_create(dirname(opts$singler_output_rds))
 #  Read in the SingleR model and the SCE object
 singler_model <- readRDS(opts$singler_model_file)
 sce <- readRDS(opts$sce_file)
-#  Annotate the SCE object with the SingleR model
+#  Convert the SCE gene IDs to symbols, to match the genes in the SingleR model
 sce <- rOpenScPCA::sce_to_symbols(sce, reference = "10x2020")
-  # Perform the annotation using the provided model and parallelization parameter
+# Perform the annotation using the provided model and parallelization parameter
 singler_result <- SingleR::classifySingleR(
     sce,
     singler_model,
+    # no fine-tuning by default (see notebook 09-compare-singler-references.Rmd)
+    fine.tune = opts$fine_tune,
     BPPARAM = bp_param
   )
 
