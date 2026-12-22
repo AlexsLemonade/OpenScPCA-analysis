@@ -14,7 +14,7 @@ output:
 In `05-evaluate-singler-osteocar-samples.Rmd`, `SingleR` with its default `fine.tune` setting reassigned most of the `Tumor` cells as `Mesenchymal` in `SCPCP000023` (samples present in `OsteoCAR`).
 To address this, we annotated the same four samples with models trained on three versions of the `OsteoCAR` reference, each with and without fine-tuning:
 
-- **By label** (`05-evaluate-singler-osteocar-samples.Rmd`): aggregated by cell type label, as in `02-create-reference.R`.
+- **By label** (`05-evaluate-singler-osteocar-samples.Rmd`): aggregated by cell type label, with `02-create-reference.R --aggregation label`.
 - **By sample and label** (`07-evaluate-singler-sample-aggregated-reference.Rmd`): aggregated by sample and cell type label.
 - **By subtype** (`08-evaluate-singler-subtype-aggregated-reference.Rmd`): `Tumor` and `Mesenchymal` aggregated by their `Ann_Level2` subtypes, with the labels changed back to `Ann_Level1` afterwards.
 
@@ -62,11 +62,11 @@ stopifnot(
     all(file.exists(c(overall_files, per_type_files)))
 )
 
-# Aggregated references used in 05, 07 and 08, to train the models for the de.method comparison
-# "By label" is created by `run-analysis.sh`, "By sample and label" by notebook 07, and
-# "By subtype" by running 02-create-reference.R with --aggregate_subtypes (see notebook 08)
+# Aggregated references used in 05, 07 and 08, to train the models for the de.method comparison.
+# "By label" is created with the commands in the setup chunk of 05, "By sample and label" in 07,
+# and "By subtype" with 02-create-reference.R --aggregation subtype (see 08)
 reference_files <- c(
-  "By label" = file.path(ref_dir, "patient_harmonized_aggr_ref.rds"),
+  "By label" = file.path(scratch_dir, "patient_label-aggregated-ref_osteocar.rds"),
   "By sample and label" = file.path(scratch_dir, "patient_sample-aggregated-ref_osteocar.rds"),
   "By subtype" = file.path(scratch_dir, "patient_subtype-aggregated-ref_osteocar.rds")
 )
@@ -78,7 +78,7 @@ The overall tables have one row per sample and `fine-tuning` setting, and the pe
 Both are created by the functions in `singler-evaluation-utils.R`, so all three references have the same columns.
 
 ```{r read}
-# Define the coluumn data types
+# Define the column data types
 overall_col_types <- readr::cols(
   sample_label = "c",
   version = "c",
@@ -194,10 +194,10 @@ For each cell type, both measures count the cells that the authors and `SingleR`
 plot_tumor_mesenchymal(agreement_per_type, reference)
 ```
 
-With`fine-tuning`, most of the authors' `Tumor` cells are labeled `Mesenchymal`: `Tumor` `pct_found` is 9-72%, and `Mesenchymal` is called in 2,329-6,786 cells per sample, while the authors labeled only 130-590 (`pct_correct` = 2-14%).
+With `fine-tuning`, most of the authors' `Tumor` cells are labeled `Mesenchymal`: `Tumor` `pct_found` is 9-72%, and `Mesenchymal` is called in 2,329-6,786 cells per sample, while the authors labeled only 130-590 (`pct_correct` = 2-14%).
 Without `fine-tuning`, `Tumor` `pct_found` increases to 80-99%, and `pct_correct` to 87-97%, so the `Tumor` labels are mostly correct.
 The trade-off is `Mesenchymal`: fewer cells are labeled `Mesenchymal`, but more of them are correct (`pct_correct` 15-77%): only 4-35% of the authors' `Mesenchymal` cells are found, and in `SCPCS000813` only about 5%.
-The three references give very similar results, except in `SCPCS000784`, where aggregating by sample and label finds the most `Tumor` cells (96% vs. 81-85%) but also fewer `Mesenchymal` cells (13% vs. 29-35%), and fewer `Mesenchymal` cells (13% vs. 29-35%), although more of its `Mesenchymal` labels are correct (`pct_correct` 34% vs. 21-24%).
+The three references give very similar results, except in `SCPCS000784`, where aggregating by sample and label finds the most `Tumor` cells (96% vs. 81-85%) but also fewer `Mesenchymal` cells (13% vs. 29-35%), although more of its `Mesenchymal` labels are correct (`pct_correct` 34% vs. 21-24%).
 
 ### Best combination
 
@@ -223,7 +223,7 @@ We test this only on the best combination above, the reference aggregated by sam
 
 `SingleR::trainSingleR()` can find the marker genes for each pair of labels in three ways (`de.method`): classic takes the genes with the largest `log-fold change` between the medians of the two labels (the original method, designed for bulk references), while `wilcox` and `t` use `Wilcoxon rank sum tests` and `Welch t-tests` between the profiles of the two labels.
 
-`03-train-singler-model.R` and the previous notebooks use `wilcox`. Here we train models with `t` and `classic` on the reference of the best combination, keeping all other settings, and compare the agreement with the authors' labels for its `fine-tuning` setting. 
+The models in the previous notebooks were trained with `wilcox`. Here we train models with `t` and `classic` on the reference of the best combination, keeping all other settings, and compare the agreement with the authors' labels for its `fine-tuning` setting. 
 We use the default number of marker genes (`de.n`).
 
 ### Samples and authors' labels
@@ -282,7 +282,7 @@ de_agreement <- c("t", "classic") |>
       file.info(model_file)$mtime >= file.info(reference_files[[best_reference]])$mtime) {
       model <- readr::read_rds(model_file)
     } else {
-      # Same settings as 03-train-singler-model.R, except de.method
+      # Same settings as the models in 05, 07 and 08, except de.method
       model <- SingleR::trainSingleR(
         ref = best_ref,
         labels = best_ref$label,
@@ -415,7 +415,7 @@ Without `fine-tuning`, the three methods give practically the same agreement (92
 
 ## Conclusions
 
-- **Fine-tuning:** with the default `wilcox` marker genes, `fine-tuning` labels most of the authors' `Tumor` cells as `Mesenchymal`, and none of the three references solved this problem.
+- **Fine-tuning:** with the default `wilcox` and its default number of marker genes, `fine-tuning` labels most of the authors' `Tumor` cells as `Mesenchymal`, and none of the three references solved this problem.
 As we observed, removing the `fine-tuning` provides the main improvement, increasing the overall agreement with the authors' labels by about 40-50 percent in all samples and references.
 - **Reference:** without `fine-tuning`, aggregating by sample and label has the highest agreement with `wilcox` (91%) and with `classic` (93%), the highest among all of the combinations that we tried.
 However, the difference with the other two references is within 3%, so our choice of reference can also consider simplicity and run time.
