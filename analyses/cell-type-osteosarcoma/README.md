@@ -59,7 +59,9 @@ You must be logged into your AWS account to download these files.
 
 * `<sample_type>_harmonized_aggr_ref.rds`: an aggregated reference for annotating samples with `SingleR`, created from the primary and metastasis `OsteoCAR` references for that sample type.
   Labels are harmonized across both references, using `Ann_Level1` labels for Tumor and Mesenchymal cells and `Ann_Level2` labels for all other cell types.
+  Cells are aggregated by cell type label and sample, so each label has profiles from each sample.
   When using this reference with `SingleR`, use the `label` column as the reference labels.
+  The `sample_id` column holds the sample of each profile, and the aggr_group column holds its aggregation group (`<label>|<sample>`).
 
 **Note:** in the xenograft references, all cells are labeled `Tumor` in `Ann_Level1`, so `xeno_harmonized_aggr_ref.rds` has a single `Tumor` label and should not be used on its own for cell typing with `SingleR`.
 
@@ -78,10 +80,9 @@ Annotations are only created when running with `sample_type=patient`.
 
 ## Software requirements
 
-This module will use both `renv` and `conda` to manage R and Python software environments, respectively.
+This module will use both `renv` and `conda` to manage `R` and `Python` software environments, respectively.
 
 The `conda` environment is forthcoming. 
-
 
 To set up the `renv` environment, launch `R` from the module directory and run:
 
