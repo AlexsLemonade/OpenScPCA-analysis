@@ -61,7 +61,7 @@ option_list <- list(
     opt_str = c("--aggregation"),
     type = "character",
     default = "sample",
-    help = "How to group cells for SingleR::aggregateReference(): 'sample' (by label and sample), 'label', or 'subtype' (Tumor and Mesenchymal by Ann_Level2 subtype). Default: sample"
+    help = "How to group cells for SingleR::aggregateReference(): 'sample' (by label and sample), 'label', or 'subtype' (Tumor and Mesenchymal by Ann_Level2 subtype). Default: %default"
   ),
   make_option(
     opt_str = c("--sample_col"),
