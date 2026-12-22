@@ -1,7 +1,7 @@
 * `01-convert-osteocar.R` converts a given input Seurat reference object to SCE and AnnData objects.
 
 * `02-create-reference.R` takes the primary and metastasis OsteoCAR references (SCE objects) and creates a single harmonized reference with one level of annotation where `Tumor` and `Mesenchymal` labels come from Ann_Level1, and all other (normal) cell type labels come from Ann_Level2. 
-After labels are harmonized, each reference is aggregated independentl with `SingleR::aggregateReference()` and then combined to create a single reference.
+After labels are harmonized, each reference is aggregated independently with `SingleR::aggregateReference()` and then combined to create a single reference.
 By default (`--aggregation sample`), cells are aggregated by cell type label and sample, so each label has profiles from each sample. 
 Use `--aggregation label` to aggregate by cell type label only, or `--aggregation subtype` to aggregate `Tumor` and `Mesenchymal` cells by their `Ann_Level2` subtype. In all cases, the label column of the reference holds the cell type label, and the aggregation group of each profile is kept in the `aggr_group` column.
 
