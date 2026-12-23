@@ -14,8 +14,8 @@ output:
 In `05-evaluate-singler-osteocar-samples.Rmd`, `SingleR` with its default fine-tuning reassigned most `Tumor` cells to `Mesenchymal`.
 That model was trained on a reference aggregated with `SingleR::aggregateReference()` by cell type label, separately for the primary and metastasis references.
 
-Here we aggregate the reference by sample and label, so each profile comes from a single sample, with the objective to check whether this reduces the `Tumor` to `Mesenchymal` reassignment when `fine.tuning` and gives labels closer to the `OsteoCAR` labels.
-Since this is just exploratory, the reference is built and the model is trained in this notebook, following `02-create-reference.R` and `03-train-singler-model.R`, only changing the aggregation step.
+Here we aggregate the reference by sample and label, so each profile comes from a single sample, with the objective to check whether this reduces the `Tumor` to `Mesenchymal` reassignment with `fine.tuning` and gives labels closer to the `OsteoCAR` labels.
+Since this is just exploratory, the reference is built and the model is trained in this notebook, using the same settings as the model evaluated in `05` (`de.method = "wilcox"`) and only changing the aggregation step.
 We annotate the same four `SCPCP000023` samples as in `05`, with and without fine-tuning, using the new sample-and-label model. The label-aggregated baseline was evaluated in `05`.
 
 ## Setup
@@ -91,7 +91,7 @@ stopifnot("All samples should be in OsteoCAR" = all(test_samples$in_osteocar))
 
 ## Build the reference aggregated by sample and label
 
-This follows `02-create-reference.R`: `Tumor` and `Mesenchymal` come from `Ann_Level1`, all other labels from `Ann_Level2`, and the primary and metastasis references are aggregated separately on their shared genes.
+As in the reference used in `05`, `Tumor` and `Mesenchymal` come from `Ann_Level1`, all other labels from `Ann_Level2`, and the primary and metastasis references are aggregated separately on their shared genes.
 The only change is that `aggregateReference()` groups cells by sample and label instead of by label alone.
 We then split the group back into `sample_id` and `label`, so the model is trained on the same cell type labels as before, but each label has profiles from several samples.
 
@@ -176,7 +176,7 @@ tibble::tibble(sample_id = sample_ref$sample_id, label = sample_ref$label) |>
 
 ## Train the model
 
-We use the same settings as `03-train-singler-model.R`, using the first test sample to define the query genes (all ScPCA SCEs have the same genes).
+We use the same settings as for the model evaluated in `05` (`de.method = "wilcox"`), using the first test sample to define the query genes (all ScPCA SCEs have the same genes).
 
 ```{r}
 if (!file.exists(sample_model_file)) {
@@ -236,7 +236,7 @@ summarize_technical(cells_long, annotations)
 
 ## Tumor to Mesenchymal reassignment
 
-TThis section focuses on the main question: of the cells the authors labeled `Tumor`, what percent are labeled `Tumor` or `Mesenchymal`, with and without fine-tuning?
+This section focuses on the main question: of the cells the authors labeled `Tumor`, what percent are labeled `Tumor` or `Mesenchymal`, with and without fine-tuning?
 
 ```{r}
 gt_cells |>
@@ -250,7 +250,7 @@ gt_cells |>
     .by = sample_label
   )
 ```
-`n_tumor_cells` shows the number of `Tumor` cells identified in each sample by the authors. We observe how `fine-tuning` labels more `Mesenchymal` cells than tumor cells in most of the cases. When `fine-tuning` is disabled, we observe that more than 95% of the cells are now labeled `Tumor`. Confirming that the issue replicates.
+`n_tumor_cells` shows the number of `Tumor` cells identified in each sample by the authors. We observe how `fine-tuning` labels more `Mesenchymal` cells than tumor cells in most of the cases. When `fine-tuning` is disabled, we observe that more than 95% of the cells are now labeled `Tumor`, confirming that the issue replicates.
 
 ## Cell type composition
 
@@ -266,7 +266,7 @@ We clearly observe a higher proportion of `Mesenchymal` cells in 3/4 samples whe
 
 ## Comparison with the authors' labels
 
-Here, we compare with the author's annotations. We save this results to further compare with other analysis, including different ways to generate the reference. 
+Here, we compare with the author's annotations. We save this results to further compare them with other analysis, including different ways to generate the reference. 
 
 
 ```{r}
@@ -288,14 +288,14 @@ agreement_overall
 agreement_per_type
 ```
 
-How closer did our labels got to the author's labels? The plot below shows `pct_found` vs. `pct_correct`, with open circles for the labels with fine-tuning and filled circles for the labels without.
+How close did our labels got to the author's labels? The plot below shows `pct_found` vs. `pct_correct`, with open circles for the labels with fine-tuning and filled circles for the labels without.
 
 ```{r}
 #| fig.width: 11
 #| fig.height: 9
 plot_found_correct(agreement_per_type)
 ```
-We observe that in general, without `fine-tuning` the percentages of our calls that matches the authors increases. However, some of them catch less cells than the author's found. 
+We observe that in general, without `fine-tuning` the percentages of our calls that match the authors increases. However, some of them catch less cells than the author's found. 
 
 Jaccard heatmaps, with the authors' labels on the x-axis and our labels on the y-axis:
 

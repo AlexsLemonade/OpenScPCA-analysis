@@ -11,7 +11,7 @@ output:
 
 ## Introduction
 
-This notebook evaluates the cell type annotations of the `SingleR` model trained on the aggregated `OsteoCAR` patient reference on samples the model has never seen.
+This notebook evaluates the cell type annotations of the `SingleR` model trained on the `OsteoCAR` patient reference, aggregated by cell type label, on samples the model has never seen.
 We use one primary and one metastasis sample from each of `SCPCP000017` and `SCPCP000018`.
 These samples are not in `OsteoCAR` and have no author labels, so we evaluate the labels with marker genes and the expected composition of each sample.
 
@@ -36,7 +36,19 @@ set.seed(2026)
 repository_base <- rprojroot::find_root(rprojroot::is_git_root)
 module_dir <- file.path(repository_base, "analyses", "cell-type-osteosarcoma")
 data_dir <- file.path(repository_base, "data", "current")
-model_file <- file.path(module_dir, "scratch", "patient_singler-model_osteocar.rds")
+# Model trained on the reference aggregated by label with de.method = "wilcox", which are
+# not the defaults in the scripts. To create it, run from the module folder:
+# Rscript scripts/02-create-reference.R \
+#   --prim_sce_file references/patient_prim_sce.rds \
+#   --mets_sce_file references/patient_mets_sce.rds \
+#   --aggregation label \
+#   --output_ref_file scratch/patient_label-aggregated-ref_osteocar.rds
+# Rscript scripts/03-train-singler-model.R \
+#   --ref_file scratch/patient_label-aggregated-ref_osteocar.rds \
+#   --sce_file ../../data/current/SCPCP000017/SCPCS000246/SCPCL000338_processed.rds \
+#   --de_method wilcox \
+#   --singler_model_file scratch/patient_label-aggregated-singler-model_osteocar.rds
+model_file <- file.path(module_dir, "scratch", "patient_label-aggregated-singler-model_osteocar.rds")
 
 # Functions shared with notebook 05
 source("singler-evaluation-utils.R")
@@ -55,6 +67,10 @@ marker_genes <- readr::read_tsv(
   col_types = readr::cols(.default = "c")
 )
 
+stopifnot(
+  "The label-aggregated model is missing; create it with the commands in the setup chunk" =
+    file.exists(model_file)
+)
 # Load the trained SingleR model
 singler_model <- readr::read_rds(model_file)
 model_labels <- sort(unique(singler_model$labels$unique))
@@ -135,7 +151,7 @@ plot_score_heatmaps_paired(annotations, sample_labels)
 With `fine-tuning`, most of the cells in `SCPCS000613` and `SCPCS000413` labeled `Mesenchymal` in the fine tuned version have a clearly higher score for `Tumor`, while in `SCPCS000526` and `SCPCS000527` the two scores are very similar across these two cell types for most of the cells.
 Without `fine-tuning`, each cell gets its highest-scoring label, so the cells where `Tumor` scores highest are labeled `Tumor`.
 
-In sample `SCPCS000527` we can also clearly observe the scores for different immune cell types. Were we see a high proportion of `TAMs`, `Monocytes` and `T cells`, which remain stable with our without `fine-tuning`. We also observe that for the primary samples, none of the lung-specific cell types has the highest score, which is what we expect.
+In sample `SCPCS000527` we can also clearly observe the scores for different immune cell types, where we see a high proportion of `TAMs`, `Monocytes` and `T cells`, which remain stable with or without `fine-tuning`. We also observe that for the primary samples, none of the lung-specific cell types has the highest score, which is what we expect.
 
 ## Annotation confidence
 
@@ -189,7 +205,7 @@ UMAPs showing our labels with fine-tuning (left) and without fine-tuning (right)
 #| fig.height: 4.5
 plot_umaps(all_cells, c("pruned_label", "pruned_label_no_tune"))
 ```
-The biggest changes between with and without `fine-tuning` are in `SCPCS000613`, `SCPCS000413`, and `SCPCS000526`, where cells named as `Mesenchymal` when `fine-tuning` become `Tumor` without `fine-tuning`. The same scenario that we observed in `05-evaluate-singler-osteocar-samples.Rmd`. In general, the rest of the clusters remain pretty stable, with some changes between `Alv_Marcophages` and `TAMs`. 
+The biggest changes between with and without `fine-tuning` are in `SCPCS000613`, `SCPCS000413`, and `SCPCS000526`, where cells named as `Mesenchymal` when `fine-tuning` become `Tumor` without `fine-tuning`. This is the same scenario that we observed in `05-evaluate-singler-osteocar-samples.Rmd`. In general, the rest of the clusters remain pretty stable, with some changes between `Alv_Macrophages` and `TAMs`. 
 
 ## Conclusions
 
