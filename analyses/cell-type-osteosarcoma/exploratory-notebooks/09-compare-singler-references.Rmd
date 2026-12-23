@@ -415,7 +415,7 @@ Without `fine-tuning`, the three methods give practically the same agreement (92
 
 ## Conclusions
 
-- **Fine-tuning:** with the default `wilcox` and its default number of marker genes, `fine-tuning` labels most of the authors' `Tumor` cells as `Mesenchymal`, and none of the three references solved this problem.
+- **Fine-tuning:** with `wilcox` (used in notebooks 05–08) and its default number of marker genes, `fine-tuning` labels most of the authors' `Tumor` cells as `Mesenchymal`, and none of the three references solved this problem.
 As we observed, removing the `fine-tuning` provides the main improvement, increasing the overall agreement with the authors' labels by about 40-50 percent in all samples and references.
 - **Reference:** without `fine-tuning`, aggregating by sample and label has the highest agreement with `wilcox` (91%) and with `classic` (93%), the highest among all of the combinations that we tried.
 However, the difference with the other two references is within 3%, so our choice of reference can also consider simplicity and run time.
